@@ -5,7 +5,7 @@ import { fieldDraft, isSecretSet, serializeFields, validateFields } from '../src
 import { shouldCheckPayloadUpdate } from '../src/utils/files'
 import { addListeningInterval, beijingDay } from '../src/utils/progress'
 import { settingDefaults, settingGroups } from '../src/settings'
-import { compatibleVersions, dispatchEntries, dispatchHighestQualities, dispatchLanes, dispatchMoveOptions, dispatchNextTier, dispatchParticipates, dispatchPlatforms, dispatchPreview, dispatchSameTarget, dispatchSummary, instanceRole, instanceTier, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
+import { compatibleVersions, dispatchEntries, dispatchHighestQualities, dispatchLanes, dispatchMoveOptions, dispatchNextTier, dispatchParticipates, dispatchPlatformCounts, dispatchPlatforms, dispatchPreview, dispatchQualityShort, dispatchSameTarget, dispatchSummary, instanceRole, instanceTier, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
 import { label, platformName, playlistOptionLabel } from '../src/utils/format'
 import type { FieldSpec, FieldValue, IndexPlugin, Playlist, PluginKind, SourceInstance, SourceManifest } from '../src/types'
 
@@ -183,6 +183,17 @@ describe('音源实例名称草稿与脚本元数据', () => {
     expect(sourceInstanceMetadata({ name: '待配置', payloadBytes: null, meta: {} })).toEqual({ summary: '无主体', scriptName: '', description: '' })
     expect(sourceInstanceMetadata({ name: '音源', payloadBytes: 0, meta: {} }).summary).toBe('0 B')
   })
+  it('将平台能力按相同音质和附加动作合并，缩短实例卡片', () => {
+    const groups = sourceCapabilityGroups([
+      { platform: 'wy', actions: ['musicUrl'], qualities: ['flac', '320k'] },
+      { platform: 'tx', actions: ['musicUrl'], qualities: ['320k', 'flac'] },
+      { platform: 'kw', actions: ['musicUrl', 'lyric'], qualities: [] },
+    ])
+    expect(groups.map(({ platforms, qualities, actions }) => ({ platforms, qualities, actions }))).toEqual([
+      { platforms: ['wy', 'tx'], qualities: ['320k', 'flac'], actions: [] },
+      { platforms: ['kw'], qualities: [], actions: ['lyric'] },
+    ])
+  })
   it('任意 JSON 中的非字符串字段不误显示为对象或数字', () => {
     expect(sourceInstanceMetadata({ name: '音源', payloadBytes: 256, meta: { name: 123, version: false, author: { name: '作者' }, description: ['简介'] } })).toEqual({ summary: '256 B', scriptName: '', description: '' })
   })
@@ -272,6 +283,22 @@ describe('音源播放调度预览', () => {
     const entries = dispatchEntries([plugin('lx', 'normal', [source('z', '较晚 ID', 3, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['atmos', 'dolby'] }] }), source('a', '先创建', 1), source('b', '同时间按 ID', 1)])])
     expect(entries.map(entry => entry.instance.id)).toEqual(['a', 'b', 'z'])
     expect(dispatchHighestQualities(entries[2]!.instance)).toEqual(['atmos', 'dolby'])
+  })
+  it('统计各平台可用实例数并缩写音质徽标', () => {
+    const entries = dispatchEntries([
+      plugin('lx', 'normal', [
+        source('a', 'A', 1, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['flac'] }, { platform: 'tx', actions: ['musicUrl'], qualities: ['master'] }] }),
+        source('off', '停用', 2, { enabled: false, capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['320k'] }] }),
+      ]),
+      plugin('chksz', 'fallback', [source('k', '兜底', 0, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['flac24bit'] }] })]),
+    ])
+    expect(dispatchPlatformCounts(entries)).toEqual({ wy: 2, tx: 1 })
+    expect(dispatchQualityShort('flac24bit')).toBe('24bit')
+    expect(dispatchQualityShort('master')).toBe('母带')
+    expect(dispatchQualityShort('flac')).toBe('FLAC')
+    expect(dispatchQualityShort('320k')).toBe('320k')
+    expect(dispatchQualityShort('atmos')).toBe('全景声')
+    expect(dispatchQualityShort('dolby')).toBe('杜比')
   })
 })
 describe('管理员跨用户歌单选项标签', () => {

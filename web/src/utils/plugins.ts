@@ -42,6 +42,19 @@ export function sourceInstanceMetadata(instance: Pick<SourceInstance, 'name' | '
 export function sourceInstanceSummary(instances: readonly Pick<SourceInstance, 'state'>[]): string {
   return instances.length ? `${instances.length} 个实例 · ${instances.filter(instance => instance.state === 'ready').length} 就绪` : '尚未配置实例'
 }
+export interface SourceCapabilityGroup { key: string; platforms: string[]; qualities: Quality[]; actions: string[] }
+export function sourceCapabilityGroups(capabilities: readonly SourceInstance['capabilities'][number][]): SourceCapabilityGroup[] {
+  const groups = new Map<string, SourceCapabilityGroup>()
+  for (const capability of capabilities) {
+    const qualities = qualityOptions.map(option => option.value).filter(quality => capability.qualities.includes(quality))
+    const actions = [...new Set(capability.actions.filter(action => action !== 'musicUrl'))].sort()
+    const key = JSON.stringify([qualities, actions])
+    const group = groups.get(key)
+    if (group) group.platforms.push(capability.platform)
+    else groups.set(key, { key, platforms: [capability.platform], qualities, actions })
+  }
+  return [...groups.values()]
+}
 export function pluginSummary(plugin: Pick<Plugin, 'kind' | 'platform' | 'service' | 'segment' | 'rootMount'>, instances: readonly Pick<SourceInstance, 'state'>[] = []): string {
   if (plugin.kind === 'source') return sourceInstanceSummary(instances)
   if (plugin.kind === 'platform') return plugin.platform?.platforms.map(platform => platformName(platform.id, platform.name)).join(' · ') || '尚未声明元数据平台'
@@ -104,6 +117,21 @@ export function dispatchPlatforms(entries: readonly DispatchEntry[]): string[] {
   const platforms = [...new Set(entries.flatMap(entry => entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform)))]
   return platforms.sort((a, b) => (known.includes(a) ? known.indexOf(a) : known.length) - (known.includes(b) ? known.indexOf(b) : known.length) || (a < b ? -1 : a > b ? 1 : 0))
 }
+export function dispatchPlatformCounts(entries: readonly DispatchEntry[]): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const entry of entries) {
+    if (entry.inactive) continue
+    const supported = new Set(entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform))
+    for (const id of supported) counts[id] = (counts[id] ?? 0) + 1
+  }
+  return counts
+}
+const shortQualityLabels: Record<Quality, string> = {
+  '128k': '128k', '192k': '192k', '320k': '320k',
+  flac: 'FLAC', flac24bit: '24bit', master: '母带',
+  atmos: '全景声', atmos_plus: '全景声+', dolby: '杜比',
+}
+export function dispatchQualityShort(quality: Quality): string { return shortQualityLabels[quality] ?? quality }
 export function dispatchHighestQualities(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null): Quality[] {
   const declared = new Set(instance.capabilities.filter(capability => capability.actions.includes('musicUrl') && (!platform || capability.platform === platform)).flatMap(capability => capability.qualities))
   const ranks: Record<Quality, number> = { '128k': 1, '192k': 2, '320k': 3, flac: 4, flac24bit: 5, master: 6, atmos: 6, atmos_plus: 6, dolby: 6 }

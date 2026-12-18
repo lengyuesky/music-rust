@@ -9,7 +9,7 @@ import { notify, useDrawerWidth, useTask } from '../state/tasks'
 import { fieldDraft, serializeFields, validateFields } from '../utils/fields'
 import { fileBase64, shouldCheckPayloadUpdate, validatePayload } from '../utils/files'
 import { dateTime, label, platformName, qualityOptions, size, statusType } from '../utils/format'
-import { instanceSupportsPlatform, sourceInstanceMetadata, sourceInstanceNameDraft, trackPlatformFromId } from '../utils/plugins'
+import { instanceSupportsPlatform, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, trackPlatformFromId } from '../utils/plugins'
 import ErrorNotice from './ErrorNotice.vue'
 import DynamicFields from './DynamicFields.vue'
 
@@ -24,7 +24,20 @@ const drawerWidth = useDrawerWidth(920)
 const sourcePlugin = ref<SourcePlugin | null>(null)
 const loaded = ref(false)
 const instances = computed(() => sourcePlugin.value?.instances ?? [])
-const instanceRows = computed(() => instances.value.map(instance => ({ instance, script: sourceInstanceMetadata(instance) })))
+const instanceQuery = ref('')
+const instanceRows = computed(() => instances.value.map(instance => ({ instance, script: sourceInstanceMetadata(instance), capabilityGroups: sourceCapabilityGroups(instance.capabilities) })))
+const visibleInstanceRows = computed(() => {
+  const query = instanceQuery.value.trim().toLocaleLowerCase()
+  if (!query) return instanceRows.value
+  return instanceRows.value.filter(({ instance, script, capabilityGroups }) => [
+    instance.name, instance.state, label(instance.state), script.summary, script.scriptName, script.description, instance.updateResult, label(instance.updateResult), instance.updateError,
+    ...capabilityGroups.flatMap(group => [
+      ...group.platforms.flatMap(id => [id, platformName(id)]),
+      ...group.qualities.flatMap(quality => [quality, qualityOptions.find(option => option.value === quality)?.label ?? quality]),
+      ...group.actions.flatMap(action => [action, label(action)]),
+    ]),
+  ].join(' ').toLocaleLowerCase().includes(query))
+})
 const statistics = ref(new Map<string, SourceStatistics>())
 const schedules = ref(new Map<string, Schedule[]>())
 const detailErrors = ref(new Map<string, string>())
@@ -175,20 +188,67 @@ watch(() => `${props.plugin.id}:${props.plugin.state}:${props.plugin.version}`, 
     <p class="muted">配置、测试与调度仅作用于当前插件的实例；表单字段和主体格式来自插件清单。</p>
     <error-notice :error="error" />
     <n-alert v-if="loaded && !sourcePlugin" type="info">尚未读取到此插件的音源实例，请先启用或修复插件后刷新。</n-alert>
-    <div v-else class="table-scroll"><n-table :bordered="false" class="source-instance-table">
-      <thead><tr><th>实例</th><th>状态 / 能力</th><th>自动更新</th><th>成功率 / 调度</th><th>启用</th><th>操作</th></tr></thead>
-      <tbody>
-        <tr v-for="{ instance, script } in instanceRows" :key="instance.id">
-          <td class="source-instance-name"><strong>{{ instance.name }}</strong><small class="muted">{{ script.summary }}</small><small v-if="script.scriptName" class="muted">脚本：{{ script.scriptName }}</small><small v-if="script.description" class="muted source-instance-description" :title="script.description">{{ script.description }}</small><small v-if="instance.error" class="danger-text">{{ instance.error }}</small></td>
-          <td><n-tag size="small" :type="statusType(instance.state)">{{ label(instance.state) }}</n-tag><div v-for="capability in instance.capabilities" :key="capability.platform" class="capability-tags"><n-tag size="tiny">{{ platformName(capability.platform) }}</n-tag><small class="muted">{{ capability.actions.map(label).join(' / ') }}</small><small class="muted">{{ capability.qualities.join(' / ') || '音质未知' }}</small></div></td>
-          <td><small>{{ instance.autoUpdate ? '每日自动' : '手动' }} · {{ label(instance.updateResult) }}</small><small class="muted">检查 {{ dateTime(instance.lastCheckedAt) }}</small><small v-if="instance.nextCheckAt" class="muted">下次 {{ dateTime(instance.nextCheckAt) }}</small><small v-if="instance.retryAt" class="muted">重试 {{ dateTime(instance.retryAt) }}</small><small v-if="instance.updateError" class="danger-text">{{ instance.updateError }}</small></td>
-          <td><strong>{{ successRate(instance.id) }}</strong><small class="muted">近 1 小时</small><small v-if="cooling(instance.id) > Date.now()" class="danger-text">冷却 / 暂停至 {{ dateTime(cooling(instance.id)) }}</small><small v-if="detailErrors.get(instance.id)" class="danger-text">{{ detailErrors.get(instance.id) }}</small></td>
-          <td><n-switch :value="instance.enabled" :disabled="busy || editBusy || deleteBusy" :aria-label="`启用 ${instance.name}`" @update:value="value => run(() => setEnabled(instance, value), '实例启停已保存')" /></td>
-          <td><n-space :size="6"><n-button size="small" :disabled="editBusy || busy || deleteBusy" @click="edit(instance)">编辑</n-button><n-button size="small" :disabled="testBusy" @click="openTest(instance)">测试取链</n-button><n-button size="small" :disabled="!instance.url || busy || editBusy" @click="run(() => update(instance))">检查更新</n-button><n-button size="small" :disabled="statisticsBusy" @click="openStatistics(instance)">统计</n-button><n-button size="small" :disabled="busy" @click="run(() => reset(instance), '调度状态已重置')">重置调度</n-button><n-button size="small" quaternary type="error" :disabled="busy || editBusy || deleteBusy" @click="askDelete(instance)">删除</n-button></n-space></td>
-        </tr>
-        <tr v-if="loaded && !instances.length"><td colspan="6" class="muted">暂无实例。{{ plugin.source?.instances === 'multiple' ? '点击右上角「新建实例」开始配置。' : '宿主会在插件就绪后自动创建唯一实例。' }}</td></tr>
-      </tbody>
-    </n-table></div>
+    <div v-else class="source-instance-layout">
+      <div v-if="instances.length" class="source-instance-toolbar">
+        <span class="muted">{{ instanceQuery ? `显示 ${visibleInstanceRows.length} / ${instances.length} 个实例` : `${instances.length} 个实例 · ${instances.filter(instance => instance.state === 'ready').length} 个就绪` }}</span>
+        <n-input v-model:value="instanceQuery" clearable size="small" class="source-instance-search" placeholder="搜索名称、平台或状态" aria-label="筛选音源实例" />
+      </div>
+      <div v-if="visibleInstanceRows.length" class="source-instance-grid" role="list" aria-label="音源实例列表">
+        <article v-for="{ instance, script, capabilityGroups } in visibleInstanceRows" :key="instance.id" class="source-instance-card" role="listitem">
+          <header class="source-instance-card-header">
+            <div class="source-instance-card-main">
+              <div class="source-instance-card-title-row">
+                <n-tag size="small" :type="statusType(instance.state)">{{ label(instance.state) }}</n-tag>
+                <strong class="source-instance-card-title" :title="instance.name">{{ instance.name || '未命名实例' }}</strong>
+              </div>
+              <small class="muted">{{ script.summary || '无附加信息' }}</small>
+              <small v-if="script.scriptName" class="muted">脚本：{{ script.scriptName }}</small>
+            </div>
+            <n-switch :value="instance.enabled" :disabled="busy || editBusy || deleteBusy" :aria-label="`启用 ${instance.name}`" @update:value="value => run(() => setEnabled(instance, value), '实例启停已保存')" />
+          </header>
+
+          <p v-if="script.description" class="source-instance-description muted" :title="script.description">{{ script.description }}</p>
+          <p v-if="instance.error" class="source-instance-error">{{ instance.error }}</p>
+
+          <div v-if="capabilityGroups.length" class="capability-groups" aria-label="声明的能力">
+            <div v-for="group in capabilityGroups" :key="group.key" class="capability-group">
+              <span class="capability-platforms">{{ group.platforms.map(id => platformName(id)).join(' · ') }}</span>
+              <span class="capability-qualities" :title="group.qualities.map(quality => qualityOptions.find(option => option.value === quality)?.label ?? quality).join('、')">{{ group.qualities.map(quality => qualityOptions.find(option => option.value === quality)?.label.split(' · ')[0] ?? quality).join(' / ') || '音质未知' }}</span>
+              <span v-if="group.actions.length" class="capability-actions">{{ group.actions.map(label).join(' / ') }}</span>
+            </div>
+          </div>
+          <p v-else class="source-instance-no-capability muted">未声明可用能力</p>
+
+          <div class="source-instance-facts">
+            <div>
+              <small class="source-instance-fact-label">近 1 小时取链</small>
+              <strong>{{ successRate(instance.id) }}</strong>
+              <small v-if="cooling(instance.id) > Date.now()" class="danger-text">冷却至 {{ dateTime(cooling(instance.id)) }}</small>
+              <small v-if="detailErrors.get(instance.id)" class="danger-text">{{ detailErrors.get(instance.id) }}</small>
+            </div>
+            <div>
+              <small class="source-instance-fact-label">{{ instance.autoUpdate ? '每日自动更新' : '手动更新' }} · {{ label(instance.updateResult) }}</small>
+              <strong>{{ instance.updateError ? '更新异常' : instance.url ? '来源已配置' : '无更新来源' }}</strong>
+              <small class="muted">检查 {{ dateTime(instance.lastCheckedAt) }}</small>
+              <small v-if="instance.nextCheckAt" class="muted">下次 {{ dateTime(instance.nextCheckAt) }}</small>
+              <small v-if="instance.retryAt" class="danger-text">重试 {{ dateTime(instance.retryAt) }}</small>
+              <small v-if="instance.updateError" class="danger-text">{{ instance.updateError }}</small>
+            </div>
+          </div>
+
+          <div class="source-instance-actions" :aria-label="`${instance.name} 操作`">
+            <n-button size="small" :disabled="editBusy || busy || deleteBusy" @click="edit(instance)">编辑</n-button>
+            <n-button size="small" :disabled="testBusy" @click="openTest(instance)">测试取链</n-button>
+            <n-button size="small" :disabled="!instance.url || busy || editBusy" @click="run(() => update(instance))">检查更新</n-button>
+            <n-button size="small" :disabled="statisticsBusy" @click="openStatistics(instance)">统计</n-button>
+            <n-button size="small" :disabled="busy" @click="run(() => reset(instance), '调度状态已重置')">重置调度</n-button>
+            <n-button size="small" quaternary type="error" :disabled="busy || editBusy || deleteBusy" @click="askDelete(instance)">删除</n-button>
+          </div>
+        </article>
+      </div>
+      <p v-else-if="loaded && instances.length" class="source-instance-empty muted" role="status">没有匹配「{{ instanceQuery }}」的实例。<n-button text type="primary" @click="instanceQuery = ''">清除筛选</n-button></p>
+      <p v-else-if="loaded && sourcePlugin" class="source-instance-empty muted">暂无实例。{{ plugin.source?.instances === 'multiple' ? '点击右上角「新建实例」开始配置。' : '宿主会在插件就绪后自动创建唯一实例。' }}</p>
+    </div>
   </n-card>
 
   <n-modal :show="editingPlugin !== null" preset="card" :title="`${editing ? '编辑' : '新建'}音源实例 · ${editingPlugin?.name || ''}`" class="form-modal wide-modal" :closable="!editBusy" :mask-closable="!editBusy" :close-on-esc="!editBusy" @update:show="value => { if (!value) closeEdit() }">

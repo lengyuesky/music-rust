@@ -2,14 +2,24 @@
 import { computed } from 'vue'
 import { NButton, NDropdown, NSpin, type DropdownOption } from 'naive-ui'
 import { label, platformName, qualityOptions, statusType } from '../utils/format'
-import { dispatchHighestQualities, dispatchMoveOptions, dispatchPlatforms, dispatchSupportsPlatform, type DispatchEntry, type DispatchTarget } from '../utils/plugins'
+import { dispatchHighestQualities, dispatchMoveOptions, dispatchPlatforms, dispatchQualityShort, dispatchSupportsPlatform, type DispatchEntry, type DispatchTarget } from '../utils/plugins'
 
-const props = defineProps<{ entry: DispatchEntry; entries: DispatchEntry[]; platform: string | null; locked: boolean; saving: boolean; dragging: boolean }>()
+const props = defineProps<{ entry: DispatchEntry; entries: DispatchEntry[]; platform: string | null; locked: boolean; saving: boolean; dragging: boolean; order?: number }>()
 const emit = defineEmits<{ move: [target: DispatchTarget]; startDrag: [event: DragEvent]; endDrag: [] }>()
 const state = computed(() => !props.entry.plugin.enabled ? 'disabled' : props.entry.plugin.state !== 'ready' ? props.entry.plugin.state : !props.entry.instance.enabled ? 'disabled' : props.entry.instance.state)
+const stateTone = computed(() => statusType(state.value))
 const unsupported = computed(() => Boolean(props.platform && !dispatchSupportsPlatform(props.entry.instance, props.platform)))
 const platforms = computed(() => dispatchPlatforms([props.entry]))
-const qualities = computed(() => dispatchHighestQualities(props.entry.instance, props.platform).map(quality => qualityOptions.find(option => option.value === quality)!.label).join(' / '))
+const highestQualities = computed(() => dispatchHighestQualities(props.entry.instance, props.platform))
+const qualityShort = computed(() => highestQualities.value.map(dispatchQualityShort).join(' / '))
+const qualityFull = computed(() => highestQualities.value.map(quality => qualityOptions.find(option => option.value === quality)?.label ?? quality).join(' / '))
+const isLossless = computed(() => highestQualities.value.some(quality => !['128k', '192k', '320k'].includes(quality)))
+const issueText = computed(() => {
+  if (props.entry.inactive) return props.entry.inactive
+  if (unsupported.value && props.platform) return `不支持${platformName(props.platform)}`
+  if (state.value !== 'ready') return label(state.value)
+  return ''
+})
 const moves = computed(() => dispatchMoveOptions(props.entries, props.entry))
 const menu = computed<DropdownOption[]>(() => moves.value.flatMap((option, index) => [
   ...(index === moves.value.length - 1 ? [{ type: 'divider' as const, key: 'divider' }] : []),
@@ -19,16 +29,44 @@ function select(key: string | number): void { const option = moves.value.find(it
 </script>
 
 <template>
-  <article class="dispatch-card" :class="{ 'is-inactive': entry.inactive, 'is-unsupported': unsupported, 'is-saving': saving, 'is-dragging': dragging }" tabindex="0" :data-dispatch-id="entry.instance.id" :draggable="!locked" :aria-busy="saving" :aria-label="`${entry.instance.name}，${entry.role === 'normal' ? '主力' : '兜底'}第 ${entry.tier} 层；使用更多操作菜单调整编排`" @dragstart="emit('startDrag', $event)" @dragend="emit('endDrag')">
-    <div class="dispatch-card-heading">
+  <article
+    class="dispatch-card"
+    :class="[`is-${entry.role}`, { 'is-inactive': entry.inactive, 'is-unsupported': unsupported, 'is-saving': saving, 'is-dragging': dragging }]"
+    tabindex="0"
+    :data-dispatch-id="entry.instance.id"
+    :draggable="!locked"
+    :aria-busy="saving"
+    :aria-label="`${entry.instance.name || '未命名实例'}，${entry.role === 'normal' ? '主力' : '兜底'}第 ${entry.tier} 层${order ? `第 ${order} 顺位` : ''}，状态${label(state)}；拖动或使用更多操作菜单调整编排`"
+    @dragstart="emit('startDrag', $event)"
+    @dragend="emit('endDrag')"
+  >
+    <div class="dispatch-card-head">
       <span class="dispatch-drag-handle" aria-hidden="true" title="拖动到其他泳道或层级">⠿</span>
-      <div class="dispatch-card-name"><strong>{{ entry.instance.name || '未命名实例' }}</strong><small class="muted">{{ entry.plugin.name || entry.plugin.id }}</small></div>
-      <n-dropdown trigger="click" :options="menu" :disabled="locked" @select="select"><span class="dispatch-menu-guard" draggable="false" @dragstart.stop.prevent><n-button quaternary size="small" class="dispatch-menu" :disabled="locked" :aria-label="`${entry.instance.name} 的更多编排操作`" aria-haspopup="menu"><span aria-hidden="true">⋯</span></n-button></span></n-dropdown>
+      <span v-if="order !== undefined" class="dispatch-order-badge tabular" :title="`同层第 ${order} 个依次尝试`">#{{ order }}</span>
+      <span class="dispatch-status-dot" :class="`is-${stateTone}`" :title="`状态：${label(state)}`" aria-hidden="true"></span>
+      <strong class="dispatch-card-title" :title="entry.instance.name || '未命名实例'">{{ entry.instance.name || '未命名实例' }}</strong>
+      <n-spin v-if="saving" :size="12" class="dispatch-saving-spin" aria-label="保存中" />
+      <n-dropdown trigger="click" :options="menu" :disabled="locked" @select="select">
+        <span class="dispatch-menu-guard" draggable="false" @dragstart.stop.prevent>
+          <n-button quaternary size="small" class="dispatch-menu" :disabled="locked" :aria-label="`${entry.instance.name} 的更多编排操作`" aria-haspopup="menu">
+            <span aria-hidden="true">⋯</span>
+          </n-button>
+        </span>
+      </n-dropdown>
     </div>
-    <div class="dispatch-card-status"><span class="dispatch-status-dot" :class="`is-${statusType(state)}`" aria-hidden="true"></span><span>{{ label(state) }}</span><span v-if="saving" class="dispatch-saving"><n-spin :size="12" />保存中</span></div>
-    <div v-if="platforms.length" class="dispatch-platform-tags"><span v-for="id in platforms" :key="id" :class="{ 'is-selected': platform === id }">{{ platformName(id) }}</span></div>
-    <small class="dispatch-quality muted">{{ qualities ? `声明最高：${qualities}` : '未声明取链音质' }}</small>
-    <small v-if="entry.inactive" class="dispatch-card-reason">不参与：{{ entry.inactive }}</small>
-    <small v-if="unsupported" class="dispatch-card-reason">不支持该平台</small>
+    <div class="dispatch-card-meta">
+      <span class="dispatch-card-plugin muted" :title="entry.plugin.name || entry.plugin.id">{{ entry.plugin.name || entry.plugin.id }}</span>
+      <span
+        v-if="qualityShort"
+        class="dispatch-quality-badge"
+        :class="{ 'is-lossless': isLossless }"
+        :title="`声明最高音质：${qualityFull}`"
+      >{{ qualityShort }}</span>
+      <span v-else class="dispatch-quality-badge is-empty" title="未声明取链音质">音质未知</span>
+    </div>
+    <div v-if="platforms.length" class="dispatch-platform-tags">
+      <span v-for="id in platforms" :key="id" :class="{ 'is-selected': platform === id }">{{ platformName(id) }}</span>
+    </div>
+    <div v-if="issueText" class="dispatch-card-issue" :class="`is-${entry.inactive ? stateTone : 'default'}`">{{ issueText }}</div>
   </article>
 </template>
