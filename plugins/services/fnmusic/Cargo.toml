@@ -1,0 +1,43 @@
+[package]
+name = "lxsc-plugin-fnmusic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+httpdate.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+lxsc-plugin-sdk.workspace = true
+lxsc-proto.workspace = true
+mime = "0.3"
+multer = "3"
+percent-encoding.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+lxsc-host.workspace = true
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "multipart"] }
+tempfile.workspace = true
+
+[[bin]]
+name = "lxsc-plugin-fnmusic"
+path = "src/main.rs"
+
+[[bin]]
+name = "fnmusic-test-platform"
+path = "tests/support/platform.rs"
+test = false
+
+[lints]
+workspace = true

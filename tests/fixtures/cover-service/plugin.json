@@ -1,0 +1,18 @@
+{
+  "id": "fixture-cover-service",
+  "name": "封面示例服务",
+  "version": "0.1.0",
+  "kind": "service",
+  "protocol": 1,
+  "description": "经活动请求上下文准备封面票据并请求宿主交付。",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/fixture-cover-service",
+    "linux-arm64": "bin/linux-arm64/fixture-cover-service"
+  },
+  "settings": [],
+  "service": {
+    "segment": "coverdemo",
+    "rootPaths": ["/rest"],
+    "label": "封面示例服务"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "fixture-source",
+  "name": "示例音源",
+  "version": "0.1.0",
+  "kind": "source",
+  "protocol": 1,
+  "description": "按已装载的句柄返回固定域名下的示例播放地址，不访问网络。",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/fixture-source",
+    "linux-arm64": "bin/linux-arm64/fixture-source"
+  },
+  "settings": [],
+  "source": {
+    "role": "normal",
+    "instances": "multiple",
+    "instance": { "payload": null, "fields": [] }
+  }
+}

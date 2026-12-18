@@ -1,0 +1,108 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+image=lxsc-rw-build
+cargo_volume=lxsc-rw-cargo
+target_volume=lxsc-rw-target
+# 并行开发时每个工作树用自己的编译产物卷，互不抢锁、互不覆盖：LXSC_DX_SLOT=<名字> scripts/dx …
+slot=${LXSC_DX_SLOT-}
+case $slot in
+    '') ;;
+    *[!a-z0-9-]*) printf '%s\n' 'LXSC_DX_SLOT 只能含小写字母、数字和连字符。' >&2; exit 2 ;;
+    *) target_volume=lxsc-rw-target-$slot ;;
+esac
+node_volume=lxsc-rw-node
+
+if command -v sha256sum >/dev/null 2>&1; then
+    hash_file() { sha256sum "$1" | awk '{print $1}'; }
+    hash_stream() { sha256sum | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+    hash_file() { shasum -a 256 "$1" | awk '{print $1}'; }
+    hash_stream() { shasum -a 256 | awk '{print $1}'; }
+else
+    printf '%s\n' '需要 sha256sum 或 shasum 来检查 Docker 构建上下文。' >&2
+    exit 1
+fi
+
+build_context_hash() {
+    context=$1
+    find "$context" -type f -print |
+        LC_ALL=C sort |
+        while IFS= read -r file; do
+            relative=${file#"$context"/}
+            printf '%s  %s\n' "$(hash_file "$file")" "$relative"
+        done |
+        hash_stream
+}
+
+usage() {
+    printf '%s\n' '用法：scripts/dx <命令...> | --clean'
+}
+
+case ${1-} in
+    '') usage >&2; exit 2 ;;
+    -h|--help) usage; exit ;;
+    --clean)
+        if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+        docker info --format '{{.ServerVersion}}' >/dev/null
+        status=0
+        if docker image inspect "$image" >/dev/null 2>&1; then
+            docker image rm "$image" || status=1
+        fi
+        # 只删名字以 lxsc-rw- 开头的卷（含各并行槽位的编译产物卷），逐个按名字删除。
+        for volume in $(docker volume ls --quiet --filter name=lxsc-rw-); do
+            case $volume in
+                lxsc-rw-*) docker volume rm "$volume" || status=1 ;;
+            esac
+        done
+        exit "$status"
+        ;;
+esac
+
+if [ -n "$slot" ]; then default_jobs=4; else default_jobs=6; fi
+jobs=${CARGO_BUILD_JOBS:-$default_jobs}
+case $jobs in
+    1|2|3|4|5|6) ;;
+    *) printf '%s\n' 'CARGO_BUILD_JOBS 必须是 1–6。' >&2; exit 2 ;;
+esac
+
+context_hash=$(build_context_hash "$root/docker")
+image_context_hash=$(docker image inspect \
+    --format '{{ index .Config.Labels "org.lxsc.build-context-sha256" }}' \
+    "$image" 2>/dev/null || true)
+if [ "$image_context_hash" != "$context_hash" ]; then
+    # 只发送 docker/ 构建上下文；不发送源码和本地参考副本。
+    docker build --label "org.lxsc.build-context-sha256=$context_hash" \
+        -t "$image" -f "$root/docker/build.Dockerfile" "$root/docker"
+fi
+
+# npm 缓存与依赖共用一个卷；安装前端依赖时在 /cache/node/<项目> 下用 npm ci --prefix …，
+# 不直接在 /workspace 下 npm ci（否则 npm 会在绑定挂载内生成 node_modules）。
+if [ "${LXSC_DX_CACHE_DIR+x}" = x ]; then
+    cache_dir=$LXSC_DX_CACHE_DIR
+    case $cache_dir in
+        /*) ;;
+        *) printf '%s\n' 'LXSC_DX_CACHE_DIR 必须是绝对路径。' >&2; exit 2 ;;
+    esac
+    case $cache_dir in
+        *,*) printf '%s\n' 'LXSC_DX_CACHE_DIR 不能包含逗号。' >&2; exit 2 ;;
+    esac
+    mkdir -p "$cache_dir/cargo" "$cache_dir/node"
+    cargo_mount="type=bind,src=$cache_dir/cargo,dst=/cache/cargo"
+    node_mount="type=bind,src=$cache_dir/node,dst=/cache/node"
+else
+    cargo_mount="type=volume,src=$cargo_volume,dst=/cache/cargo"
+    node_mount="type=volume,src=$node_volume,dst=/cache/node"
+fi
+
+exec docker run --rm -i --name "lxsc-rw-dx-$$" \
+    --mount "type=bind,src=$root,dst=/workspace" \
+    --mount "type=volume,src=$target_volume,dst=/cache/target" \
+    --mount "$cargo_mount" \
+    --mount "$node_mount" \
+    -e CARGO_HOME=/cache/cargo \
+    -e CARGO_TARGET_DIR=/cache/target \
+    -e "CARGO_BUILD_JOBS=$jobs" \
+    -e npm_config_cache=/cache/node/npm-cache \
+    -w /workspace "$image" "$@"

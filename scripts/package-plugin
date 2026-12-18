@@ -1,0 +1,17 @@
+#!/bin/sh
+# 保留原有 3/4 参数单架构接口，新增 --bin 双架构接口；Node 由 scripts/dx 容器提供。
+# 协议校验、只读资源与许可收集、确定性 ustar/gzip 打包共用 plugin-tools.mjs。
+set -eu
+# 自行写固定 ustar，不调用可能默认生成 PAX 的 GNU/BSD tar，也不依赖 BusyBox 的 --format 支持。
+export COPYFILE_DISABLE=1
+root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P)
+exec node --input-type=module - "$root/plugin-tools.mjs" "$@" <<'NODE'
+import { pathToFileURL } from 'node:url'
+try {
+    const { packagePlugin } = await import(pathToFileURL(process.argv[2]))
+    console.log(packagePlugin(process.argv.slice(3)))
+} catch (error) {
+    console.error(`不能打包插件：${error.message}`)
+    process.exitCode = 2
+}
+NODE

@@ -1,0 +1,4 @@
+{
+  "assetPathPattern": "^/web/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9]+$",
+  "fixedPaths": ["/web/favicon.svg", "/web/manifest.webmanifest"]
+}

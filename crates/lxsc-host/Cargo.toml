@@ -1,0 +1,60 @@
+[package]
+name = "lxsc-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lxsc"
+path = "src/main.rs"
+
+[dependencies]
+aead.workspace = true
+aes-gcm.workspace = true
+argon2.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+base64.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body.workspace = true
+httpdate.workspace = true
+image.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ipnet.workspace = true
+lxsc-proto.workspace = true
+lxsc-outbound.workspace = true
+md-5 = "0.10"
+nix.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+semver = "1"
+sha2.workspace = true
+subtle.workspace = true
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

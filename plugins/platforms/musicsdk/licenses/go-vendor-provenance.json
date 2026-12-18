@@ -1,0 +1,960 @@
+{
+  "checkedAt": "2026-09-06",
+  "localEvidenceCommit": "04295f2c8048a990f75e9438836292005beea013",
+  "firstTrackedCommit": "4658e093493a58a19edb4ca972101cddfc0dc552",
+  "originalImportRevision": null,
+  "note": "首次受跟踪提交只证明文件当时已存在，不能证明最初导入的上游提交。补记注释不计入 localSha256；匹配仅针对文件内容。",
+  "repository": "https://github.com/XCQ0607/lxserver",
+  "referenceRevision": "64f4bf24143d26c2a03b86bb0abd16919189b7a8",
+  "currentRevision": "5c220b978ac1864d0a367930e579f009dfe7f933",
+  "files": [
+    {
+      "path": "js-bridge/vendor/common/lyricUtils/kg.js",
+      "localSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd",
+      "referencePath": "src/common/utils/lyricUtils/kg.js",
+      "referenceSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd",
+      "referenceMatch": true,
+      "currentPath": "src/utils/lyricUtils/kg.js",
+      "currentSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/common/lyricUtils/util.ts",
+      "localSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0",
+      "referencePath": "src/common/utils/lyricUtils/util.ts",
+      "referenceSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0",
+      "referenceMatch": true,
+      "currentPath": "src/utils/lyricUtils/util.ts",
+      "currentSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/env.js",
+      "localSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4",
+      "referencePath": "src/modules/utils/env.js",
+      "referenceSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/env.js",
+      "currentSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/index.js",
+      "localSha256": "3e0601fcb1a984d6fbf6854df111789a0a44f79a6216e686c2ff515aecbeee71",
+      "referencePath": "src/modules/utils/index.js",
+      "referenceSha256": "f1772c56d0e7dac72d1fc1fe6a3ff87c898644b8e7913b37de25112ece91d76c",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/index.js",
+      "currentSha256": "f1772c56d0e7dac72d1fc1fe6a3ff87c898644b8e7913b37de25112ece91d76c",
+      "currentMatch": false,
+      "change": "添加调用宿主哈希的 toMD5",
+      "localChanges": [
+        {
+          "date": "2026-10-03",
+          "description": "实体解码兼容平台数字 ID，修复酷我榜单歌手 ID 使整页解析失败",
+          "previousLocalSha256": "68f18fa2ac1fe0d35e6eb891c55df9c66a210cb6c7d1c84f9b62baeb67d76a90"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/message.js",
+      "localSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375",
+      "referencePath": "src/modules/utils/message.js",
+      "referenceSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/message.js",
+      "currentSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/api-source-info.ts",
+      "localSha256": "4e2271bf3e16c9a7b9378783e3ad5580cc33846d8a9666ccf30e3560b9ad193d",
+      "referencePath": "src/modules/utils/musicSdk/api-source-info.ts",
+      "referenceSha256": "4e2271bf3e16c9a7b9378783e3ad5580cc33846d8a9666ccf30e3560b9ad193d",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/api-source-info.ts",
+      "currentSha256": "4e2271bf3e16c9a7b9378783e3ad5580cc33846d8a9666ccf30e3560b9ad193d",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/api-source.js",
+      "localSha256": "a973f19e79f5d0cc728b65b2db2c4b3bea5c0a78b22c7ceb828bd96735986a3d",
+      "referencePath": "src/modules/utils/musicSdk/api-source.js",
+      "referenceSha256": "e21d8c0627514329a945fa6551399e478ea7a731fca887109de49588f37fae10",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/api-source.js",
+      "currentSha256": "e21d8c0627514329a945fa6551399e478ea7a731fca887109de49588f37fae10",
+      "currentMatch": false,
+      "change": "音频 URL 改由宿主的自定义音源提供"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/hotSearch.js",
+      "localSha256": "0ea51a0e420bf9f126b7198bc819d8d0f1fbe1935f462e34f1f49b129b7e919c",
+      "referencePath": "src/modules/utils/musicSdk/bd/hotSearch.js",
+      "referenceSha256": "0ea51a0e420bf9f126b7198bc819d8d0f1fbe1935f462e34f1f49b129b7e919c",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/hotSearch.js",
+      "currentSha256": "0ea51a0e420bf9f126b7198bc819d8d0f1fbe1935f462e34f1f49b129b7e919c",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/index.js",
+      "localSha256": "2c13f7021d5ae396a08c4198f1541122590b4d504c0e73ac9d823a3533d1e568",
+      "referencePath": "src/modules/utils/musicSdk/bd/index.js",
+      "referenceSha256": "2c13f7021d5ae396a08c4198f1541122590b4d504c0e73ac9d823a3533d1e568",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/index.js",
+      "currentSha256": "2c13f7021d5ae396a08c4198f1541122590b4d504c0e73ac9d823a3533d1e568",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/leaderboard.js",
+      "localSha256": "f24ffab28f806558863a74ff6f041b0755701d9ebf51576a5718456b074eb029",
+      "referencePath": "src/modules/utils/musicSdk/bd/leaderboard.js",
+      "referenceSha256": "f24ffab28f806558863a74ff6f041b0755701d9ebf51576a5718456b074eb029",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/leaderboard.js",
+      "currentSha256": "f24ffab28f806558863a74ff6f041b0755701d9ebf51576a5718456b074eb029",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/musicInfo.js",
+      "localSha256": "fc327e9be6d68ddf250956f7aac06f5cd84ce9bc1c265b3d07688f4db2f48255",
+      "referencePath": "src/modules/utils/musicSdk/bd/musicInfo.js",
+      "referenceSha256": "fc327e9be6d68ddf250956f7aac06f5cd84ce9bc1c265b3d07688f4db2f48255",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/musicInfo.js",
+      "currentSha256": "fc327e9be6d68ddf250956f7aac06f5cd84ce9bc1c265b3d07688f4db2f48255",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/musicSearch.js",
+      "localSha256": "8f8c858170494fe23eb0db0ac309786e564d3810aeb39a6b1b1c6bb823f4834e",
+      "referencePath": "src/modules/utils/musicSdk/bd/musicSearch.js",
+      "referenceSha256": "8f8c858170494fe23eb0db0ac309786e564d3810aeb39a6b1b1c6bb823f4834e",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/musicSearch.js",
+      "currentSha256": "8f8c858170494fe23eb0db0ac309786e564d3810aeb39a6b1b1c6bb823f4834e",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/bd/songList.js",
+      "localSha256": "078cd87d3cbe3280b5d00058203db50d3b4a2310291303285eadfa2e6bd7777b",
+      "referencePath": "src/modules/utils/musicSdk/bd/songList.js",
+      "referenceSha256": "078cd87d3cbe3280b5d00058203db50d3b4a2310291303285eadfa2e6bd7777b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/bd/songList.js",
+      "currentSha256": "078cd87d3cbe3280b5d00058203db50d3b4a2310291303285eadfa2e6bd7777b",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/index.js",
+      "localSha256": "1bc49a510f5187f78fc386217f2abf6f92304fc7d48836c871ca8955f247f1d8",
+      "referencePath": "src/modules/utils/musicSdk/index.js",
+      "referenceSha256": "1bc49a510f5187f78fc386217f2abf6f92304fc7d48836c871ca8955f247f1d8",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/index.js",
+      "currentSha256": "1bc49a510f5187f78fc386217f2abf6f92304fc7d48836c871ca8955f247f1d8",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/album.js",
+      "localSha256": "d4c0f8eb76f60c90d14a0c9dc862694b5279e438ff50dd80dcd3fcd8a8142571",
+      "referencePath": "src/modules/utils/musicSdk/kg/album.js",
+      "referenceSha256": "d4c0f8eb76f60c90d14a0c9dc862694b5279e438ff50dd80dcd3fcd8a8142571",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/album.js",
+      "currentSha256": "1faa0ec443a3d4aa3e65fdcacdc1c2e97e4347cd9e699ceb14f1da81802c2461",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/comment.js",
+      "localSha256": "665468ace6a33be40c3d26bab6bba3d3d55890f9fab8bac7b3dbc0ada3f1d06c",
+      "referencePath": "src/modules/utils/musicSdk/kg/comment.js",
+      "referenceSha256": "665468ace6a33be40c3d26bab6bba3d3d55890f9fab8bac7b3dbc0ada3f1d06c",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/comment.js",
+      "currentSha256": "665468ace6a33be40c3d26bab6bba3d3d55890f9fab8bac7b3dbc0ada3f1d06c",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/hotSearch.js",
+      "localSha256": "0999b3c2e75ec306958fb83bc2caffcde9cb34fba31136eb0873d9d016261bdb",
+      "referencePath": "src/modules/utils/musicSdk/kg/hotSearch.js",
+      "referenceSha256": "0999b3c2e75ec306958fb83bc2caffcde9cb34fba31136eb0873d9d016261bdb",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/hotSearch.js",
+      "currentSha256": "0999b3c2e75ec306958fb83bc2caffcde9cb34fba31136eb0873d9d016261bdb",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/index.js",
+      "localSha256": "461f2c143322f1343db64fa1ad4a85cac11d4fb502221fefd4eb858491e5759f",
+      "referencePath": "src/modules/utils/musicSdk/kg/index.js",
+      "referenceSha256": "2dd2b14456868bd1f79ee220e8102fc96e70b8a4836c63c5a8b546ed82ba05ce",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kg/index.js",
+      "currentSha256": "2dd2b14456868bd1f79ee220e8102fc96e70b8a4836c63c5a8b546ed82ba05ce",
+      "currentMatch": false,
+      "change": "暴露歌手与专辑目录模块",
+      "localChanges": [
+        {
+          "date": "2026-10-09",
+          "description": "运行入口移除未接入的评论、热搜、搜索联想模块；QQ 同时移除未接入的用户歌单模块，原始模块源码继续保留",
+          "previousLocalSha256": "22f6788e8e3f2361b16b60de734f07807c6bae93370627f10f7a31b3c633bc3f"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/leaderboard.js",
+      "localSha256": "382039e1a1b389a773a1b9ebca4ba6365748c3655f2bba70f5fb3d90b93b6513",
+      "referencePath": "src/modules/utils/musicSdk/kg/leaderboard.js",
+      "referenceSha256": "6aecd628fa598888fe718e44bb4febe1ff9df0546181941509a07e24380b9579",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kg/leaderboard.js",
+      "currentSha256": "a493fdfa2bdd91bc9bdd6198fa9506aee07189ffc7ac9e8fbcc2452e606a3e1f",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/lyric.js",
+      "localSha256": "12590cd84a6ef1359ef41cbf495c89ee457f8042a157fd01b748bd98ba8d6ff0",
+      "referencePath": "src/modules/utils/musicSdk/kg/lyric.js",
+      "referenceSha256": "12590cd84a6ef1359ef41cbf495c89ee457f8042a157fd01b748bd98ba8d6ff0",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/lyric.js",
+      "currentSha256": "933e533f0a086c06d5c975c9fb0023a9048e083b0c818c9f93e09e9028fb0586",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/musicInfo.js",
+      "localSha256": "a3c073bbff15cf3d774d1b1485a1afd5d09feb6935b4feff59d1c2fc6f74938e",
+      "referencePath": "src/modules/utils/musicSdk/kg/musicInfo.js",
+      "referenceSha256": "8323b146b47410422ac3e2a0ea95d06b04cc83adc7e2796315bc8025b33f7b37",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kg/musicInfo.js",
+      "currentSha256": "6ab25e7aac0d0b2ddaead17d3bbc59737d141649cd7a8680a044535e81ae813b",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/musicSearch.js",
+      "localSha256": "d30923a77cb124f88518b25dcc4dd373d68ab77ce1c62f3c783c269fe72c835f",
+      "referencePath": "src/modules/utils/musicSdk/kg/musicSearch.js",
+      "referenceSha256": "d9c7276b54bb3345534b5362caaf59bcd83660859ad89b0759b4e54451c4906f",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kg/musicSearch.js",
+      "currentSha256": "b2c5d0e905b5fe8a863c60777894acaa99520fa8ae8e3c53ce62b3b6132a070e",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/pic.js",
+      "localSha256": "f1ca6721a33e00cdb39a7dea36017df2775c38d1d4cc523c4101c13a61eb14eb",
+      "referencePath": "src/modules/utils/musicSdk/kg/pic.js",
+      "referenceSha256": "f1ca6721a33e00cdb39a7dea36017df2775c38d1d4cc523c4101c13a61eb14eb",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/pic.js",
+      "currentSha256": "f32429fb0a38e966b215f2c10d563940c3ebc8ebfa19e5c1ae0ebe1713b2ec5e",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/singer.js",
+      "localSha256": "c70de2a37082b456d591ae3e7d14d2b802606dd19ae53e0d165be745c22ff070",
+      "referencePath": "src/modules/utils/musicSdk/kg/singer.js",
+      "referenceSha256": "f7ede82b84374f1f6a800c6933f50fed80a34a35e6cd99cb55733bf77d3f38b8",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kg/singer.js",
+      "currentSha256": "0c4369efa38efc3f4b0726eab0abd3980d7802c64c1af5cc76479ad6701baa5f",
+      "currentMatch": false,
+      "change": "从封面字段而非对象本身替换图片尺寸"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/songList.js",
+      "localSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b",
+      "referencePath": "src/modules/utils/musicSdk/kg/songList.js",
+      "referenceSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/songList.js",
+      "currentSha256": "4d31d7ca708eb9bbcb68121af02cb221078e5b7b68ac6236b1c736760aec83bb",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/tipSearch.js",
+      "localSha256": "5944a19728f06a40b9e68ccba277f03e38fe0f902b495f264674e6626ae27313",
+      "referencePath": "src/modules/utils/musicSdk/kg/tipSearch.js",
+      "referenceSha256": "5944a19728f06a40b9e68ccba277f03e38fe0f902b495f264674e6626ae27313",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/tipSearch.js",
+      "currentSha256": "5944a19728f06a40b9e68ccba277f03e38fe0f902b495f264674e6626ae27313",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/util.js",
+      "localSha256": "6b1c71fe38a25305f6cfec91f2d2d0085cd2d80c3b9461ac4be409a394fbd578",
+      "referencePath": "src/modules/utils/musicSdk/kg/util.js",
+      "referenceSha256": "6b1c71fe38a25305f6cfec91f2d2d0085cd2d80c3b9461ac4be409a394fbd578",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/util.js",
+      "currentSha256": "6b1c71fe38a25305f6cfec91f2d2d0085cd2d80c3b9461ac4be409a394fbd578",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/vendors/infSign.min.js",
+      "localSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20",
+      "referencePath": "src/modules/utils/musicSdk/kg/vendors/infSign.min.js",
+      "referenceSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kg/vendors/infSign.min.js",
+      "currentSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/album.js",
+      "localSha256": "956d58e12f506e5e1119a42575a333dc46a763c134bda6af4286ea6eaf7a4c0b",
+      "referencePath": "src/modules/utils/musicSdk/kw/album.js",
+      "referenceSha256": "956d58e12f506e5e1119a42575a333dc46a763c134bda6af4286ea6eaf7a4c0b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/album.js",
+      "currentSha256": "956d58e12f506e5e1119a42575a333dc46a763c134bda6af4286ea6eaf7a4c0b",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/comment.js",
+      "localSha256": "2b7218f6150030dcb10077af66309fb6baef216beca04e52c03aacdcc714da06",
+      "referencePath": "src/modules/utils/musicSdk/kw/comment.js",
+      "referenceSha256": "2b7218f6150030dcb10077af66309fb6baef216beca04e52c03aacdcc714da06",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/comment.js",
+      "currentSha256": "2b7218f6150030dcb10077af66309fb6baef216beca04e52c03aacdcc714da06",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/hotSearch.js",
+      "localSha256": "722d706c0b5cd5d14da943c59541b3113cfe2ba64801c57c51d564d04b92e2f7",
+      "referencePath": "src/modules/utils/musicSdk/kw/hotSearch.js",
+      "referenceSha256": "722d706c0b5cd5d14da943c59541b3113cfe2ba64801c57c51d564d04b92e2f7",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/hotSearch.js",
+      "currentSha256": "722d706c0b5cd5d14da943c59541b3113cfe2ba64801c57c51d564d04b92e2f7",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/index.js",
+      "localSha256": "f89cd83da505a85c30225a59ec84b4ddda8c1d860c8fa3de43c259db923cf039",
+      "referencePath": "src/modules/utils/musicSdk/kw/index.js",
+      "referenceSha256": "538898189fb3d82bcf58b4075b6b9bd808dc2226060fac5ccbdf87e02c588e07",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kw/index.js",
+      "currentSha256": "538898189fb3d82bcf58b4075b6b9bd808dc2226060fac5ccbdf87e02c588e07",
+      "currentMatch": false,
+      "change": "暴露专辑目录模块",
+      "localChanges": [
+        {
+          "date": "2026-10-09",
+          "description": "运行入口移除未接入的评论、热搜、搜索联想模块；QQ 同时移除未接入的用户歌单模块，原始模块源码继续保留",
+          "previousLocalSha256": "ffc5f280c54ed6cfdca38e0278aca7e0abd0b59ab23bf45a8d3db7664c18b241"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/leaderboard.js",
+      "localSha256": "4431ef575ac084d9110ea36ca8895b301d3a08dfe798630c97db697ea50ab40e",
+      "referencePath": "src/modules/utils/musicSdk/kw/leaderboard.js",
+      "referenceSha256": "57b3ce1fe9237053b05e41e9b5c5bcf8f769af82069c7f9e5a3907b27fb1c7ac",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kw/leaderboard.js",
+      "currentSha256": "57b3ce1fe9237053b05e41e9b5c5bcf8f769af82069c7f9e5a3907b27fb1c7ac",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/lyric.js",
+      "localSha256": "c2b464469430edc3d558ce2903e7e7c891faa22b1cc6d261821c8ff5bae2ff91",
+      "referencePath": "src/modules/utils/musicSdk/kw/lyric.js",
+      "referenceSha256": "2045a6334d153df42c4e6754ae8bef43bd9cdbe66d6d15fd23b6c28480001af9",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kw/lyric.js",
+      "currentSha256": "2045a6334d153df42c4e6754ae8bef43bd9cdbe66d6d15fd23b6c28480001af9",
+      "currentMatch": false,
+      "change": "用 exec 结果替代 goja 不支持的 RegExp 静态属性"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/musicSearch.js",
+      "localSha256": "3b17d7f57fb3e26fe71d1acc09793ac7ef4eef555ec24f78ac3318ad7c32e8db",
+      "referencePath": "src/modules/utils/musicSdk/kw/musicSearch.js",
+      "referenceSha256": "902d8fda60da199c4c43e4009cd3a6030e0cea9dc9d28f0cb1d1a400a908625d",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/kw/musicSearch.js",
+      "currentSha256": "902d8fda60da199c4c43e4009cd3a6030e0cea9dc9d28f0cb1d1a400a908625d",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/pic.js",
+      "localSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db",
+      "referencePath": "src/modules/utils/musicSdk/kw/pic.js",
+      "referenceSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/pic.js",
+      "currentSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/songList.js",
+      "localSha256": "bcbcadfd5900a6ddcf2dd210d2aaaae55366cf0bfcdec5767b29f79ec44f858b",
+      "referencePath": "src/modules/utils/musicSdk/kw/songList.js",
+      "referenceSha256": "bcbcadfd5900a6ddcf2dd210d2aaaae55366cf0bfcdec5767b29f79ec44f858b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/songList.js",
+      "currentSha256": "bcbcadfd5900a6ddcf2dd210d2aaaae55366cf0bfcdec5767b29f79ec44f858b",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/tipSearch.js",
+      "localSha256": "0c6c8aef6b9efe9847a476258b632a9db03bc6cc1c11406fd248d102de208b41",
+      "referencePath": "src/modules/utils/musicSdk/kw/tipSearch.js",
+      "referenceSha256": "0c6c8aef6b9efe9847a476258b632a9db03bc6cc1c11406fd248d102de208b41",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/tipSearch.js",
+      "currentSha256": "0c6c8aef6b9efe9847a476258b632a9db03bc6cc1c11406fd248d102de208b41",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/util.js",
+      "localSha256": "b1cc7dd2c2b98528e7827024568d78c7ee88a286ffd1e73923d98940b09bf23b",
+      "referencePath": "src/modules/utils/musicSdk/kw/util.js",
+      "referenceSha256": "b1cc7dd2c2b98528e7827024568d78c7ee88a286ffd1e73923d98940b09bf23b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/kw/util.js",
+      "currentSha256": "63ab3f7cd43be3028513aa95e3a46d194a4fa244103c34531449b2352bbfd447",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/album.js",
+      "localSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233",
+      "referencePath": "src/modules/utils/musicSdk/mg/album.js",
+      "referenceSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/album.js",
+      "currentSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/comment.js",
+      "localSha256": "20d5950745c533f55755fa5ec15fd4459d4450a50abf5fb54a696411f877d489",
+      "referencePath": "src/modules/utils/musicSdk/mg/comment.js",
+      "referenceSha256": "20d5950745c533f55755fa5ec15fd4459d4450a50abf5fb54a696411f877d489",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/comment.js",
+      "currentSha256": "20d5950745c533f55755fa5ec15fd4459d4450a50abf5fb54a696411f877d489",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/hotSearch.js",
+      "localSha256": "6d964a99e391fcff1cf283bd3225b2564b6e344dfc14dbb222e41ea0372744b9",
+      "referencePath": "src/modules/utils/musicSdk/mg/hotSearch.js",
+      "referenceSha256": "6d964a99e391fcff1cf283bd3225b2564b6e344dfc14dbb222e41ea0372744b9",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/hotSearch.js",
+      "currentSha256": "6d964a99e391fcff1cf283bd3225b2564b6e344dfc14dbb222e41ea0372744b9",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/index.js",
+      "localSha256": "f4f4d6980b9ebd8ff6139103db15a1ab0edeba7542bcf47df1b05719306d2775",
+      "referencePath": "src/modules/utils/musicSdk/mg/index.js",
+      "referenceSha256": "041d3aea013fe3954da43d79d308c18c380e0819c205e81518f233c1419ac809",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/mg/index.js",
+      "currentSha256": "041d3aea013fe3954da43d79d308c18c380e0819c205e81518f233c1419ac809",
+      "currentMatch": false,
+      "change": "暴露专辑目录模块",
+      "localChanges": [
+        {
+          "date": "2026-10-09",
+          "description": "运行入口移除未接入的评论、热搜、搜索联想模块；QQ 同时移除未接入的用户歌单模块，原始模块源码继续保留",
+          "previousLocalSha256": "7d070ca2ab9c54666bb2cf58f08a50be84b68c03aa17bbd8029e5900502ae1d8"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/leaderboard.js",
+      "localSha256": "723f997c6e6560b98456bd1b03ca799a8e2e91776cf28d8ef3088fd401029a2e",
+      "referencePath": "src/modules/utils/musicSdk/mg/leaderboard.js",
+      "referenceSha256": "fb6a471fbebef328601304ecd0d1699394d70effca43b0ef084467c9de313dcc",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/mg/leaderboard.js",
+      "currentSha256": "fb6a471fbebef328601304ecd0d1699394d70effca43b0ef084467c9de313dcc",
+      "currentMatch": false,
+      "localChanges": [
+        {
+          "date": "2026-10-03",
+          "description": "使用 needAll=1 获取完整栏目，移除伪分页上限",
+          "previousLocalSha256": "fb6a471fbebef328601304ecd0d1699394d70effca43b0ef084467c9de313dcc"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/lyric.js",
+      "localSha256": "94fd559417ca9c82a2ac07ad3b2ad6b13e103653f4c0cfa6f9f4f4e4dea7af97",
+      "referencePath": "src/modules/utils/musicSdk/mg/lyric.js",
+      "referenceSha256": "3bac455d69a384d680c6aa8a3f95ee3e303638400d59f61949f66bcb0133df8f",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/mg/lyric.js",
+      "currentSha256": "3bac455d69a384d680c6aa8a3f95ee3e303638400d59f61949f66bcb0133df8f",
+      "currentMatch": false,
+      "change": "空 resourceinfo 回退到歌曲已有歌词地址"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/musicInfo.js",
+      "localSha256": "4f83783ac039ee6911f1289eb2b0db3d7d6ac358a8d6e084c91520fb7af587cd",
+      "referencePath": "src/modules/utils/musicSdk/mg/musicInfo.js",
+      "referenceSha256": "cb8037430f591c8073871d40196a6cce38f941dfd76e271c5969cd9cde5e11b1",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/mg/musicInfo.js",
+      "currentSha256": "cb8037430f591c8073871d40196a6cce38f941dfd76e271c5969cd9cde5e11b1",
+      "currentMatch": false,
+      "change": "修正正则捕获与 Promise 汇总，并补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/musicSearch.js",
+      "localSha256": "7b423178c604f9b61a1d022a998a8b92725e0686bd2eaf6557b229b58acb5e27",
+      "referencePath": "src/modules/utils/musicSdk/mg/musicSearch.js",
+      "referenceSha256": "6ee64a00ec653d2edbac48c01731b71660c2b767c57436d6783b674b330acf74",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/mg/musicSearch.js",
+      "currentSha256": "6ee64a00ec653d2edbac48c01731b71660c2b767c57436d6783b674b330acf74",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/pic.js",
+      "localSha256": "54f96a2240e15065d895abf66184b682dc51c76204e603bb33df35f761fc1ce9",
+      "referencePath": "src/modules/utils/musicSdk/mg/pic.js",
+      "referenceSha256": "54f96a2240e15065d895abf66184b682dc51c76204e603bb33df35f761fc1ce9",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/pic.js",
+      "currentSha256": "54f96a2240e15065d895abf66184b682dc51c76204e603bb33df35f761fc1ce9",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/songId.js",
+      "localSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b",
+      "referencePath": "src/modules/utils/musicSdk/mg/songId.js",
+      "referenceSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/songId.js",
+      "currentSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/songList.js",
+      "localSha256": "3e2f7cd08d5af4bc72b794cf71909290737f5d114647af7e8db6378996f36352",
+      "referencePath": "src/modules/utils/musicSdk/mg/songList.js",
+      "referenceSha256": "3e2f7cd08d5af4bc72b794cf71909290737f5d114647af7e8db6378996f36352",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/songList.js",
+      "currentSha256": "3e2f7cd08d5af4bc72b794cf71909290737f5d114647af7e8db6378996f36352",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/tipSearch.js",
+      "localSha256": "8d2fdd307e21a8a965289acd5ba14b298caed58e6dcc1df0baa5e9936fd56bbd",
+      "referencePath": "src/modules/utils/musicSdk/mg/tipSearch.js",
+      "referenceSha256": "8d2fdd307e21a8a965289acd5ba14b298caed58e6dcc1df0baa5e9936fd56bbd",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/tipSearch.js",
+      "currentSha256": "8d2fdd307e21a8a965289acd5ba14b298caed58e6dcc1df0baa5e9936fd56bbd",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/utils/index.js",
+      "localSha256": "eb6348563b3b167899159f175ca0a119c76265f7f626173d6756a459ac6cfbba",
+      "referencePath": "src/modules/utils/musicSdk/mg/utils/index.js",
+      "referenceSha256": "eb6348563b3b167899159f175ca0a119c76265f7f626173d6756a459ac6cfbba",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/utils/index.js",
+      "currentSha256": "eb6348563b3b167899159f175ca0a119c76265f7f626173d6756a459ac6cfbba",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/utils/mrc.js",
+      "localSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3",
+      "referencePath": "src/modules/utils/musicSdk/mg/utils/mrc.js",
+      "referenceSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/mg/utils/mrc.js",
+      "currentSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/options.js",
+      "localSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed",
+      "referencePath": "src/modules/utils/musicSdk/options.js",
+      "referenceSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/options.js",
+      "currentSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/comment.js",
+      "localSha256": "b86a34a656c5b8cab8ab473f2d44eeb30aa29e4cabcee7b18276443257bf50ed",
+      "referencePath": "src/modules/utils/musicSdk/tx/comment.js",
+      "referenceSha256": "b86a34a656c5b8cab8ab473f2d44eeb30aa29e4cabcee7b18276443257bf50ed",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/comment.js",
+      "currentSha256": "b86a34a656c5b8cab8ab473f2d44eeb30aa29e4cabcee7b18276443257bf50ed",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/extendDetail.js",
+      "localSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591",
+      "referencePath": "src/modules/utils/musicSdk/tx/extendDetail.js",
+      "referenceSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/extendDetail.js",
+      "currentSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/extendSearch.js",
+      "localSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c",
+      "referencePath": "src/modules/utils/musicSdk/tx/extendSearch.js",
+      "referenceSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/extendSearch.js",
+      "currentSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/hotSearch.js",
+      "localSha256": "1468008829e136116ce7aeb3b20697bc4bad38e82cd5f2c3fee12ab9cff77dd9",
+      "referencePath": "src/modules/utils/musicSdk/tx/hotSearch.js",
+      "referenceSha256": "1468008829e136116ce7aeb3b20697bc4bad38e82cd5f2c3fee12ab9cff77dd9",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/hotSearch.js",
+      "currentSha256": "1468008829e136116ce7aeb3b20697bc4bad38e82cd5f2c3fee12ab9cff77dd9",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/index.js",
+      "localSha256": "cc45faf40b5f5ae6a5d288e1b07f6253642e456fae451adb95fc7c3e4d0628a6",
+      "referencePath": "src/modules/utils/musicSdk/tx/index.js",
+      "referenceSha256": "be3087c7d2d02d6c26a2192549aa6dcbf38037a85f0344d035062b6a7a0252e1",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/tx/index.js",
+      "currentSha256": "1f37bff6a19bfde631e9bafbc4e75ff702faf8bac857af59afeeb7a2e6ccf35c",
+      "currentMatch": false,
+      "localChanges": [
+        {
+          "date": "2026-10-09",
+          "description": "运行入口移除未接入的评论、热搜、搜索联想模块；QQ 同时移除未接入的用户歌单模块，原始模块源码继续保留",
+          "previousLocalSha256": "be3087c7d2d02d6c26a2192549aa6dcbf38037a85f0344d035062b6a7a0252e1"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/leaderboard.js",
+      "localSha256": "9471b80f9badacfb8623faae74d9e2300d512370557bcf408087f9ea94a7de49",
+      "referencePath": "src/modules/utils/musicSdk/tx/leaderboard.js",
+      "referenceSha256": "7f71eea0b39db8a34ba1580058452b7355410cbe4ab1a42cae7070b75b361a59",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/tx/leaderboard.js",
+      "currentSha256": "d47a2783534418b9d5dd35dcd7d79ba223d4f68a206ab672e5aa3bfed078287e",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID",
+      "localChanges": [
+        {
+          "date": "2026-10-03",
+          "description": "为榜单传递 offset 页偏移并保留平台总数，不将第一页长度当作整榜总数",
+          "previousLocalSha256": "13e7a054a5fa985380282b3d550f9389faecad96735f575ee6f5ea54085537cc"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/lyric.js",
+      "localSha256": "fb6899cf64548ad8b384850cc7cee6cbb82004b33aef8e024d994c23101101e6",
+      "referencePath": "src/modules/utils/musicSdk/tx/lyric.js",
+      "referenceSha256": "fb6899cf64548ad8b384850cc7cee6cbb82004b33aef8e024d994c23101101e6",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/lyric.js",
+      "currentSha256": "fb6899cf64548ad8b384850cc7cee6cbb82004b33aef8e024d994c23101101e6",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/musicInfo.js",
+      "localSha256": "b0f7a59b5022d37e8188c7458eb4fbfae5f3fab9b103de595825693006a6f8b2",
+      "referencePath": "src/modules/utils/musicSdk/tx/musicInfo.js",
+      "referenceSha256": "b0f7a59b5022d37e8188c7458eb4fbfae5f3fab9b103de595825693006a6f8b2",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/musicInfo.js",
+      "currentSha256": "f8ffe75586b2f31cf5ccb6d95975f67e9057bc5987f857942dc43d1f9142fda9",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/musicSearch.js",
+      "localSha256": "2cc15e668ae1e578a14f7aadffca0cbaf9c3b62a120cda8097beda3fddc82d57",
+      "referencePath": "src/modules/utils/musicSdk/tx/musicSearch.js",
+      "referenceSha256": "e5d22c4fbeed4225c5ed44d6c19f927470fd2f689af5a123f376eaa2c068cd29",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/tx/musicSearch.js",
+      "currentSha256": "40ad6ffd2d6bc9ced35c614fc789505a11d6925b247e36eaa4d65cb6a7f18d9b",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/quality.js",
+      "localSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036",
+      "referencePath": "src/modules/utils/musicSdk/tx/quality.js",
+      "referenceSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/quality.js",
+      "currentSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/singer.js",
+      "localSha256": "06831094f809af96241022ca10b413198aedbee98c49d99fe9f02d6a1861fa9c",
+      "referencePath": "src/modules/utils/musicSdk/tx/singer.js",
+      "referenceSha256": "121f5641d5592770f8bb4eecdba174c05b7b4aa969c8f1ef10e0a42aa3c36ba7",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/tx/singer.js",
+      "currentSha256": "f0d072fdd9ed29a164cd4200d3c0c44912c2fe1d4a1a251684d2ac5f6b46115e",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/songList.js",
+      "localSha256": "6d4eac295ec46be9762640eaf6ae6b1a16e35c15a9d16fbdcf107ebbdf6f6632",
+      "referencePath": "src/modules/utils/musicSdk/tx/songList.js",
+      "referenceSha256": "6d4eac295ec46be9762640eaf6ae6b1a16e35c15a9d16fbdcf107ebbdf6f6632",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/songList.js",
+      "currentSha256": "a4a8578cf91b6682a1f92fad9ef3f8babe18bc5d5c261904c30cf8cc4a011213",
+      "currentMatch": false
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/tipSearch.js",
+      "localSha256": "242d7eb566fe54820648e58efc0218e4dc6818dc85d70f50b21c6e84f19d8f62",
+      "referencePath": "src/modules/utils/musicSdk/tx/tipSearch.js",
+      "referenceSha256": "242d7eb566fe54820648e58efc0218e4dc6818dc85d70f50b21c6e84f19d8f62",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/tipSearch.js",
+      "currentSha256": "242d7eb566fe54820648e58efc0218e4dc6818dc85d70f50b21c6e84f19d8f62",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/userPlaylist.js",
+      "localSha256": "e5615f2c71d410dbefc692afd4858f88eace5d8719e71dff55788bdc083547a5",
+      "referencePath": "src/modules/utils/musicSdk/tx/userPlaylist.js",
+      "referenceSha256": "e5615f2c71d410dbefc692afd4858f88eace5d8719e71dff55788bdc083547a5",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/tx/userPlaylist.js",
+      "currentSha256": "e5615f2c71d410dbefc692afd4858f88eace5d8719e71dff55788bdc083547a5",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/utils.js",
+      "localSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad",
+      "referencePath": "src/modules/utils/musicSdk/utils.js",
+      "referenceSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/utils.js",
+      "currentSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/comment.js",
+      "localSha256": "4ac65d386a63dcc92c0e66e61cafce1b396e49abb3f44c50c093f195ed7900f7",
+      "referencePath": "src/modules/utils/musicSdk/wy/comment.js",
+      "referenceSha256": "4ac65d386a63dcc92c0e66e61cafce1b396e49abb3f44c50c093f195ed7900f7",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/comment.js",
+      "currentSha256": "4ac65d386a63dcc92c0e66e61cafce1b396e49abb3f44c50c093f195ed7900f7",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/extendDetail.js",
+      "localSha256": "8314000f8351b884207e0dc612bf8699b57fd6ff8864d6f9818162c6530bd6ca",
+      "referencePath": "src/modules/utils/musicSdk/wy/extendDetail.js",
+      "referenceSha256": "460f8169fdb125bbb5b750dd99839fab6ac65a365a776c6e167df5280c29c8b6",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/wy/extendDetail.js",
+      "currentSha256": "460f8169fdb125bbb5b750dd99839fab6ac65a365a776c6e167df5280c29c8b6",
+      "currentMatch": false,
+      "change": "无发行时间时跳过日期格式化"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/extendSearch.js",
+      "localSha256": "ec6d04c61a681ce8579df64768f3207bd51f8332e270337a77a5ced9beb40eed",
+      "referencePath": "src/modules/utils/musicSdk/wy/extendSearch.js",
+      "referenceSha256": "ec6d04c61a681ce8579df64768f3207bd51f8332e270337a77a5ced9beb40eed",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/extendSearch.js",
+      "currentSha256": "ec6d04c61a681ce8579df64768f3207bd51f8332e270337a77a5ced9beb40eed",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/hotSearch.js",
+      "localSha256": "600e624f4bb31c1c1b002bb3e4d28684f6089ed446bdd03d09d0464f813fa81a",
+      "referencePath": "src/modules/utils/musicSdk/wy/hotSearch.js",
+      "referenceSha256": "600e624f4bb31c1c1b002bb3e4d28684f6089ed446bdd03d09d0464f813fa81a",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/hotSearch.js",
+      "currentSha256": "600e624f4bb31c1c1b002bb3e4d28684f6089ed446bdd03d09d0464f813fa81a",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/index.js",
+      "localSha256": "7552f5f96834b789a247315b2843ae3cdd6365d69278e45f197ed36a2b96661b",
+      "referencePath": "src/modules/utils/musicSdk/wy/index.js",
+      "referenceSha256": "df490ddc80cbd3660084350743c0ec9a020f09370ed910865a78bdfd4f3b8b8a",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/wy/index.js",
+      "currentSha256": "df490ddc80cbd3660084350743c0ec9a020f09370ed910865a78bdfd4f3b8b8a",
+      "currentMatch": false,
+      "localChanges": [
+        {
+          "date": "2026-10-09",
+          "description": "运行入口移除未接入的评论、热搜、搜索联想模块；QQ 同时移除未接入的用户歌单模块，原始模块源码继续保留",
+          "previousLocalSha256": "df490ddc80cbd3660084350743c0ec9a020f09370ed910865a78bdfd4f3b8b8a"
+        }
+      ]
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/leaderboard.js",
+      "localSha256": "6529a2349e20a7186311d47ca09b492e7cc644da33e36baa4c9cfbf20a9b9968",
+      "referencePath": "src/modules/utils/musicSdk/wy/leaderboard.js",
+      "referenceSha256": "6529a2349e20a7186311d47ca09b492e7cc644da33e36baa4c9cfbf20a9b9968",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/leaderboard.js",
+      "currentSha256": "6529a2349e20a7186311d47ca09b492e7cc644da33e36baa4c9cfbf20a9b9968",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/lyric.js",
+      "localSha256": "540da278915190ac7bb4ec7614b2e295bbcd3039656683feec19dba49eed8931",
+      "referencePath": "src/modules/utils/musicSdk/wy/lyric.js",
+      "referenceSha256": "540da278915190ac7bb4ec7614b2e295bbcd3039656683feec19dba49eed8931",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/lyric.js",
+      "currentSha256": "540da278915190ac7bb4ec7614b2e295bbcd3039656683feec19dba49eed8931",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicDetail.js",
+      "localSha256": "7d2ffd18a7a04843ccbb892abe774f2fab032da42517c892f366eb1009d9c415",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicDetail.js",
+      "referenceSha256": "50ce4c7bd2bb61e2d4dc92519308c762472e4c4a5e571539a3ddb54d4efb3393",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/wy/musicDetail.js",
+      "currentSha256": "50ce4c7bd2bb61e2d4dc92519308c762472e4c4a5e571539a3ddb54d4efb3393",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicInfo.js",
+      "localSha256": "341d04a476b0b1ed63f34f2a6b3e0af09ecc884f825ee1aab7431adebb8ae55b",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicInfo.js",
+      "referenceSha256": "341d04a476b0b1ed63f34f2a6b3e0af09ecc884f825ee1aab7431adebb8ae55b",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/musicInfo.js",
+      "currentSha256": "341d04a476b0b1ed63f34f2a6b3e0af09ecc884f825ee1aab7431adebb8ae55b",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicSearch.js",
+      "localSha256": "12e247a6afefc4e986d3977410fab9cf2283f4997416a33799baf4273737a3b1",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicSearch.js",
+      "referenceSha256": "7c321e3ec6087ac701153773fe85409a321fea65b7190b7ee7a5e2cf3501f9e2",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/musicSdk/wy/musicSearch.js",
+      "currentSha256": "7c321e3ec6087ac701153773fe85409a321fea65b7190b7ee7a5e2cf3501f9e2",
+      "currentMatch": false,
+      "change": "在歌曲结果中补充歌手 ID"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/quality.js",
+      "localSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857",
+      "referencePath": "src/modules/utils/musicSdk/wy/quality.js",
+      "referenceSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/quality.js",
+      "currentSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/singer.js",
+      "localSha256": "b52fc99ac73bf33652458500c2625db87cee7eb771371ad6e8905b5f7d7af65c",
+      "referencePath": "src/modules/utils/musicSdk/wy/singer.js",
+      "referenceSha256": "b52fc99ac73bf33652458500c2625db87cee7eb771371ad6e8905b5f7d7af65c",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/singer.js",
+      "currentSha256": "b52fc99ac73bf33652458500c2625db87cee7eb771371ad6e8905b5f7d7af65c",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/songList.js",
+      "localSha256": "b72e3e758386c961d59d6c8f08305eced407613cb69e84528e253a9b226868ca",
+      "referencePath": "src/modules/utils/musicSdk/wy/songList.js",
+      "referenceSha256": "b72e3e758386c961d59d6c8f08305eced407613cb69e84528e253a9b226868ca",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/songList.js",
+      "currentSha256": "b72e3e758386c961d59d6c8f08305eced407613cb69e84528e253a9b226868ca",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/tipSearch.js",
+      "localSha256": "f3dda82c75c76f5d2546f5091f769f62fe52d6b01b7b7bd2725217e698be2a6f",
+      "referencePath": "src/modules/utils/musicSdk/wy/tipSearch.js",
+      "referenceSha256": "f3dda82c75c76f5d2546f5091f769f62fe52d6b01b7b7bd2725217e698be2a6f",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/tipSearch.js",
+      "currentSha256": "f3dda82c75c76f5d2546f5091f769f62fe52d6b01b7b7bd2725217e698be2a6f",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/utils/crypto.js",
+      "localSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3",
+      "referencePath": "src/modules/utils/musicSdk/wy/utils/crypto.js",
+      "referenceSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/utils/crypto.js",
+      "currentSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/utils/index.js",
+      "localSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de",
+      "referencePath": "src/modules/utils/musicSdk/wy/utils/index.js",
+      "referenceSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/wy/utils/index.js",
+      "currentSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/xm.js",
+      "localSha256": "7ee63b94e12c42703b67a6bb278f67ee4f731f43a2862f86f8ab597e7ccd2d7d",
+      "referencePath": "src/modules/utils/musicSdk/xm.js",
+      "referenceSha256": "7ee63b94e12c42703b67a6bb278f67ee4f731f43a2862f86f8ab597e7ccd2d7d",
+      "referenceMatch": true,
+      "currentPath": "src/modules/utils/musicSdk/xm.js",
+      "currentSha256": "7ee63b94e12c42703b67a6bb278f67ee4f731f43a2862f86f8ab597e7ccd2d7d",
+      "currentMatch": true
+    },
+    {
+      "path": "js-bridge/vendor/request.js",
+      "localSha256": "2375837926ef6cacb9170b1b4c6951d2c19cf04f85f29d90878d4bb9d13e74df",
+      "referencePath": "src/modules/utils/request.js",
+      "referenceSha256": "686a388a956e25df309f6aee906321d2dd897f0e34f0c7fb25f56b2b0786fd92",
+      "referenceMatch": false,
+      "currentPath": "src/modules/utils/request.js",
+      "currentSha256": "686a388a956e25df309f6aee906321d2dd897f0e34f0c7fb25f56b2b0786fd92",
+      "currentMatch": false,
+      "change": "请求与代理改由 Go 宿主处理，保留 needle 语义封装"
+    }
+  ]
+}

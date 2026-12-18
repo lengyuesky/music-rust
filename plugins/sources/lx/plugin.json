@@ -1,0 +1,24 @@
+{
+  "id": "lx",
+  "name": "洛雪音源",
+  "version": "0.1.0",
+  "kind": "source",
+  "protocol": 1,
+  "description": "在隔离的 QuickJS 环境中运行洛雪音源脚本",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/lxsc-plugin-lx",
+    "linux-arm64": "bin/linux-arm64/lxsc-plugin-lx"
+  },
+  "settings": [
+    { "key": "maxJsConcurrent", "label": "JS 调用并发上限", "type": "number", "required": false, "default": 16, "min": 1, "max": 256, "help": "所有脚本实例共用的运行中调用数上限，填整数" },
+    { "key": "maxJsQueued", "label": "JS 调用排队上限", "type": "number", "required": false, "default": 128, "min": 0, "max": 8192, "help": "超出执行与排队额度时返回 busy，填整数" }
+  ],
+  "source": {
+    "role": "normal",
+    "instances": "multiple",
+    "instance": {
+      "payload": { "label": "音源脚本", "accept": [".js"], "maxBytes": 8388608, "urlImport": true },
+      "fields": []
+    }
+  }
+}

@@ -1,0 +1,23 @@
+lxsc 网页前端第三方许可清单
+
+前端源码遵循仓库根目录 LICENSE。构建产物中包含以下核心直接依赖；版本以 package-lock.json 为准。
+
+运行时依赖
+- Vue / @vue/* 3.5.24 — MIT；版权所有 Evan You 及 Vue 贡献者；https://github.com/vuejs/core
+- vue-router 4.6.3 — MIT；版权所有 Eduardo San Martin Morote 及 Vue Router 贡献者；https://github.com/vuejs/router
+- Naive UI 2.43.1 — MIT；版权所有 TuSimple 及 Naive UI 贡献者；https://github.com/tusen-ai/naive-ui
+
+构建与测试依赖
+- Vite 7.2.2 — MIT；版权所有 Evan You 及 Vite 贡献者；https://github.com/vitejs/vite
+- @vitejs/plugin-vue 6.0.2 — MIT；版权所有 Vite 贡献者
+- TypeScript 5.9.3 — Apache-2.0；版权所有 Microsoft Corporation；https://github.com/microsoft/TypeScript
+- vue-tsc / Vue Language Tools 3.1.5 — MIT；版权所有 Vue Language Tools 贡献者；https://github.com/vuejs/language-tools
+- Vitest 4.0.14 — MIT；版权所有 Anthony Fu、Vladimir Nikitin 及 Vitest 贡献者；https://github.com/vitest-dev/vitest
+
+MIT 许可证通用条款（上述项目各自的版权声明仍适用）
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+TypeScript 的 Apache-2.0 全文见仓库根目录 LICENSE。重编脚本还会依据锁文件生成 /web/NOTICE.txt，包含实际安装依赖的版本、许可标识和随包版权 / 许可原文；与前端静态资源一起嵌入二进制。

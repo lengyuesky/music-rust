@@ -1,0 +1,26 @@
+.git
+**/.git
+.ref
+.claude
+.spike
+tmp
+**/tmp
+target
+**/target
+node_modules
+**/node_modules
+data
+**/data
+dist
+web/dist
+.env
+.env.*
+*.log
+**/*.db
+**/*.db-*
+**/*.sock
+**/.DS_Store
+# 只把 ci target 需要的宿主二进制送入上下文，不带 Release 暂存包、摘要和插件二进制。
+.ci/*
+!.ci/bin
+.ci/bin/*/lxsc-plugin-*

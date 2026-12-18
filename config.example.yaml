@@ -1,0 +1,16 @@
+# 放到 <LXSC_DATA_DIR>/config.yaml；文件可选，LXSC_* 环境变量覆盖同名配置。
+# LXSC_DATA_DIR 只认环境变量，默认 ./data；配置文件绝不能写 data_dir。
+# 下列九个键与 crates/lxsc-host/src/config.rs 的 FileConfig 完全对应。
+listen: "0.0.0.0:8080"       # LXSC_LISTEN；也支持 :8080、127.0.0.1:9000、[::]:8080
+admin_user: "admin"         # LXSC_ADMIN_USER；只在空用户库创建管理员
+admin_password: ""          # LXSC_ADMIN_PASSWORD；首启必填 >=12 字符、去首尾空白后不同于用户名
+proxy: ""                   # LXSC_PROXY；http/https/socks5/socks5h，宿主与插件共用；改后重启
+secret_key: ""              # LXSC_SECRET_KEY；留空自动生成 secret.key，已有数据切勿随意换密钥
+trust_proxy: false          # LXSC_TRUST_PROXY；true/false 或环境中的 1/0；默认不信任转发头
+trusted_proxies: []         # LXSC_TRUSTED_PROXIES；环境变量用逗号分隔 CIDR，启用 trust_proxy 时不可为空
+# 例如 ["127.0.0.1/32", "::1/128"]；Docker 反代请填写实际代理地址/网段，不能盲信所有来源。
+log_level: "info"           # LXSC_LOG_LEVEL；error / warn / info / debug
+plugin_index: "https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json" # LXSC_PLUGIN_INDEX
+# 正式发布前官方索引仅列插件说明，versions: []；发布后由 Release 工作流填充真实包与摘要。
+# 也可改为某次 Release 的 .../releases/download/v0.1.0/index.json 固定版本。
+# 音质、播放交付、搜索平台及 network* 是 /web 里的运行时设置，不是本文件的键。

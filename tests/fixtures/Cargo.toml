@@ -1,0 +1,103 @@
+[package]
+name = "lxsc-test-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fixture-source"
+path = "source/main.rs"
+
+[[bin]]
+name = "fixture-platform"
+path = "platform/main.rs"
+
+[[bin]]
+name = "fixture-service"
+path = "service/main.rs"
+
+[[bin]]
+name = "fixture-h2-service"
+path = "h2-service/main.rs"
+
+[[bin]]
+name = "fixture-catalog-platform"
+path = "catalog/platform.rs"
+
+[[bin]]
+name = "fixture-catalog-service"
+path = "catalog/service.rs"
+
+[[bin]]
+name = "fixture-cover-service"
+path = "cover-service/main.rs"
+
+[[bin]]
+name = "fixture-library-service"
+path = "library-service/main.rs"
+
+[[bin]]
+name = "fixture-library-platform"
+path = "library-platform/main.rs"
+
+[[bin]]
+name = "fixture-h4-source"
+path = "h4/source.rs"
+
+[[bin]]
+name = "fixture-h4-platform"
+path = "h4/platform.rs"
+
+[[bin]]
+name = "fixture-h4-service"
+path = "h4/service.rs"
+
+# 联合端到端测试直接编译官方入口，不把官方插件依赖加入生产宿主。
+[[bin]]
+name = "full-stack-lx"
+path = "../../plugins/sources/lx/src/main.rs"
+
+[[bin]]
+name = "full-stack-chksz"
+path = "../../plugins/sources/chksz/src/main.rs"
+
+[[bin]]
+name = "full-stack-musicsdk"
+path = "../../plugins/platforms/musicsdk/src/main.rs"
+
+[[bin]]
+name = "full-stack-subsonic"
+path = "../../plugins/services/subsonic/src/main.rs"
+
+[[bin]]
+name = "full-stack-fnmusic"
+path = "../../plugins/services/fnmusic/src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+lxsc-plugin-sdk.workspace = true
+lxsc-plugin-lx = { path = "../../plugins/sources/lx" }
+lxsc-plugin-chksz = { path = "../../plugins/sources/chksz" }
+lxsc-plugin-musicsdk = { path = "../../plugins/platforms/musicsdk" }
+lxsc-plugin-subsonic = { path = "../../plugins/services/subsonic" }
+lxsc-plugin-fnmusic = { path = "../../plugins/services/fnmusic" }
+lxsc-proto.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+hex.workspace = true
+sha2.workspace = true
+image.workspace = true
+lxsc-host.workspace = true
+nix.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+tempfile.workspace = true
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

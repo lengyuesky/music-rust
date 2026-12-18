@@ -1,0 +1,141 @@
+# 网页音源管理 API
+
+所有接口位于 `/web/api`，要求有效网页会话及管理员权限；未登录返回 401，普通用户返回 403。写接口沿用统一同源 CSRF 校验，错误体为 `{"error":{"code":"…","message":"…"}}`。不会回显实例句柄、主体、secret 明文或密文。
+
+## 路由
+
+| 方法 | 路径 | 响应 |
+|---|---|---|
+| GET | `/sources` | `{"items":[音源插件]}`，包括清单能力及实例列表 |
+| POST | `/sources/instances` | 新建实例，返回实例对象，HTTP 200 |
+| GET | `/sources/instances/{id}` | 实例对象，附加 `schedule` 数组 |
+| PATCH | `/sources/instances/{id}` | 更新实例，返回实例对象 |
+| DELETE | `/sources/instances/{id}` | 删除实例、调度及运行句柄，返回 `{}` |
+| GET | `/sources/instances/{id}/statistics?hours=1` | 调用统计，`hours` 只允许 1 或 24 |
+| POST | `/sources/instances/{id}/test` | 指定实例的真实取链及 FFmpeg 验证结果 |
+| POST | `/sources/instances/{id}/check-update` | 立即检查来源 URL，返回更新后的实例对象 |
+| POST | `/sources/instances/{id}/reset-schedule` | 清除评分、冷却、限流与静默暂停，返回 `{}` |
+
+`{id}` 为宿主生成的不透明实例 ID，最长 64 字节，只含字母、数字、`-`、`_`。`check-update`、`reset-schedule` 不要求正文。
+
+## 创建与编辑
+
+创建示例：
+
+```json
+{
+  "pluginId": "lx",
+  "name": "测试音源",
+  "enabled": true,
+  "payloadB64": "主体内容的标准 Base64",
+  "fields": {},
+  "autoUpdate": false,
+  "role": "normal",
+  "tier": 1
+}
+```
+
+- `pluginId` 必填，`name` 可省略或提交空/纯空白字符串。名称去除首尾空白及控制字符，最多 200 字符；清洗后非空的名称优先作为管理员自定义别名。
+- 创建时名称留空，装载成功后使用已脱敏的 `meta.name`（如洛雪脚本的 `@name`）；元数据名称为空或尚未装载（`unconfigured`、`waiting_plugin` 等）时，回落到插件清单名称。
+- `enabled` 默认 true，`fields` 默认空对象，`autoUpdate` 默认 false。
+- `role` 可选 `normal`（主力）或 `fallback`（兜底），省略或 null 跟随插件清单的 `source.role`；提交值与清单角色相同时按“跟随清单”保存。`tier` 可选 1–9 的整数调度层级，省略或 null 为 1。非法角色、非整数或越界层级返回 400 `bad_request`。
+- `payloadB64` 与创建时的 `url` 互斥；主体按插件清单的 `payload.maxBytes` 检查，不能为空。创建及编辑 JSON 上限为 64 MiB，这不是解码后主体上限。
+- `url` 必须是完整 HTTP(S) 地址，最长 4096 字节，不允许用户名、密码或片段；插件须声明 `payload.urlImport=true`。下载同样遵守安全出站和清单主体上限。
+- `autoUpdate=true` 要求有来源 URL。首次 URL 导入会保存本日检查状态，避免立即重复自动检查。
+- 字段只允许清单中声明的键，并检查类型、选项和数值范围；secret 字段加密后写库，装载时解密。
+
+PATCH 使用同样的可编辑字段，但没有 `pluginId`：
+
+```json
+{
+  "name": "新名称",
+  "fields": {"apiKey": "新的密钥"}
+}
+```
+
+省略字段保持原值；`name` 有以下规则：
+
+- 省略或 null 时保持现有名称；但主体或字段变更、检查更新等重新装载得到新 `meta.name` 后，若更新前的名称等于原元数据名称或插件清单名称，则自动跟随新元数据名称。管理员自定义别名不会被覆盖；未重装或没有新的有效元数据名称时不改名。
+- 提交清洗后非空的 `name` 时，使用该自定义别名，本次重新装载也不会覆盖它。
+- 提交 `name:""` 或纯空白名称时恢复自动识别：重新装载后使用新 `meta.name`，未重装时使用当前 `meta.name`，为空则回落到插件清单名称。元数据必须先脱敏再用于命名，最终名称同样清洗并限制为 200 字符。
+
+`role`、`tier` 省略或 null 时保持原值；提交与插件清单相同的角色即恢复跟随清单。只提交 `role` 和/或 `tier` 的编辑只更新调度设置：不重新装载或验证主体，不改变 `fingerprint`，不清除评分、冷却与暂停，`unconfigured`、`waiting_plugin`、`load_failed` 等状态保持不变；它同样推进 `updatedAt`，因此与其他编辑一样会取消进行中的来源检查。与其他字段一起提交时，随整次编辑一同生效或失败。调度设置变化会作废播放侧的直链、换源结论和失败缓存，下次播放立即按新顺序选源。
+
+`fields` 按键合并，省略 secret 保留已有密文，值为 null 时删除该覆盖值。网页返回的 `{"isSet":true}` 不是可写入的密钥，不应原样提交。`url:""` 清除来源 URL，省略或 null 不改 URL；清除 URL 时应同时提交 `autoUpdate:false`。
+
+内容或字段变更先用全新句柄装载验证，成功后保存并切换，再卸载旧句柄；失败保留旧内容、旧能力及旧句柄。停用实例的内容变更也会验证，但验证句柄不会成为可用播放候选。`instances=single` 由宿主自动创建唯一实例，缺少必填字段或主体时保留 `unconfigured` 草稿，不阻塞插件启动；不能另建第二个实例。
+
+## 实例响应
+
+```json
+{
+  "id": "src-不透明标识",
+  "pluginId": "chksz",
+  "name": "ChKSz API",
+  "enabled": true,
+  "payloadBytes": null,
+  "fields": {"apiKey": {"isSet": true}},
+  "fingerprint": "内容配置指纹",
+  "meta": {"name": "ChKSz API"},
+  "capabilities": [
+    {"platform":"wy","actions":["musicUrl"],"qualities":["128k","320k","flac","flac24bit","master"]}
+  ],
+  "state": "ready",
+  "error": null,
+  "url": null,
+  "autoUpdate": false,
+  "lastCheckedAt": null,
+  "updateResult": null,
+  "updateError": null,
+  "retryAt": null,
+  "nextCheckAt": null,
+  "role": "fallback",
+  "tier": 1,
+  "createdAt": 1700000000000,
+  "updatedAt": 1700000000000
+}
+```
+
+所有时间为 Unix 毫秒；`payloadBytes` 只报告长度。`role` 是生效角色（管理员覆盖优先，否则为插件清单角色，清单角色见插件对象的 `source.role`），`tier` 是调度层级。状态包括 `unconfigured`、`waiting_plugin`、`ready`、`disabled`、`load_failed`；插件崩溃或停用时撤销运行句柄，重新 Ready 后装载全部已启用实例。
+
+`updateResult` 可为 `checking`、`unchanged`、`updated`、`failed`、`cancelled` 或 null。检查开始前持久预占尝试，异常退出仍保留预算；下载期间管理员编辑导致 CAS 冲突时，不覆盖新配置。检查失败返回已持久化的 `failed` 实例对象及固定安全说明，不把上游正文作为错误信息。
+
+自动检查按北京时间每日 03:00 计划，失败后 5 分钟、30 分钟再试，同日最多 3 次；手动检查重新开始当前批次尝试。并发检查最多 2 个，同实例不得同时检查。下载上限 60 秒，检查预算 90 秒；为装载、卸载及原子提交保留余量，已开始的提交不会被客户端断开截成半次切换。数据库阻塞和最终清理可能使收尾略超预算。
+
+## 调度与统计
+
+### 角色与层级
+
+每个实例按生效角色分为 normal（主力）与 fallback（兜底），并带 1–9 的层级，层级越小越先请求。一次取流的整体顺序为：
+
+1. 本平台 normal 逐层请求。同一层的实例并列竞速，同时在途的取链＋验证数受 `sourceConcurrency` 限制，层内按评分排序（冷却的排后）；quality/speed 语义不变。本层在途请求全部结束且没有成功时才开始下一层；本层的超时、限流暂停、静默暂停等非确认失败同样进入下一层，本机 busy、缺解码器等致命错误立即结束。进入更高层时诊断记录 `tier_advance` 事件。
+2. 本平台 normal 全部失败后，在其他平台检索同一首歌，同样按层级逐层竞速。
+3. normal 全部**确认**失败后，fallback 按层级、再按创建顺序逐个实例走完整音质链，不竞速、不评分、不暂停。
+
+默认全部实例位于第 1 层且跟随清单角色，与引入层级之前的行为一致：全部放在同一层即“同时请求”，每层只放一个实例即“严格按顺序请求”。fallback 实例提为 normal 后参与竞速和评分；normal 降为 fallback 后不再产生调度样本，原有评分保留并按 10 分钟时间窗自然淘汰，再次提为 normal 时继续使用。
+
+### 评分
+
+normal 按“实例 × 平台 × 动作”记录最近 20 个、10 分钟内的样本：成功 +1、降档成功 0.9、强失败 -1；延迟扣分每秒 0.1，最多 0.25。固定 5 秒失败合并窗口，第二次强失败起冷却 30 秒，翻倍至最多 5 分钟。冷却候选排后但不删除；限流与连续静默才暂停实际调用。限流暂停 1 秒至 5 分钟；静默暂停从 2 分钟倍增至 30 分钟，到期后的下一次调用即恢复探针。配置指纹变更清理旧调度，重启恢复持久状态。
+
+详情 `schedule` 包含 `platform`、`action`、`score`、`samples`、`success`、`failed`、`consecutiveFailures`、`coolingUntil`、`retryUntil` 及 `p50Ms/p95Ms/p99Ms`。fallback 不评分、不竞速、不持久化调度，只在 normal 全部确认失败后顺序取链；调用仍计入统计。
+
+统计响应包括：
+
+- `since/from/to`、`bucketMinutes`、`inFlight`；
+- `total`：本次宿主运行期累计；`summary`：所选 1/24 小时窗口；
+- `groups`：按平台及动作汇总；`trend`：时间桶；`recent`：窗口内最近最多 100 次调用。
+
+汇总字段为 `calls/success/failed/cancelled/downgrades/attempts/durationMs/averageMs/maxMs/errors`。重装后重试计入 attempts；明细中的 `requestedQuality` 保留原请求档、`quality` 为实际返回档。统计只保留安全曲名、歌手和机器错误类别，不保存直链或插件原始错误；统计不跨宿主重启保存。
+
+## 测试与错误
+
+```json
+{"trackId":"tr-wy-example","quality":"320k"}
+```
+
+测试只使用指定实例，省略音质取宿主默认音质，仍执行降档、准入、30 秒预算和真实媒体解码。返回 `{"track":曲目对象,"media":媒体对象}`，不返回直链或交付票据；`media` 字段与 [取流 API](stream.md) 相同，delivery 为 proxy。
+
+常见错误为 400 `bad_request`、404 `not_found`、409 `conflict`、422 `load_failed`、502 `invalid_response/upstream`、504 `timeout`、503 `busy/unavailable`。测试播放使用独立错误映射：502 `unavailable`，reason 为 `no_source/exhausted/timeout/decoder_unavailable`；本机准入忙为 503 `busy` 并带 `Retry-After`。取链报 `instance_not_loaded` 时，宿主只重装并重试一次。
+
+music-url 若包含任意非空 secret 的明文（包括百分号或表单编码），宿主按 `invalid_response` 拒绝；normal 计强失败，不交付地址。歌词和封面由实际注入的 SourceMetadata 提供回落，缓存身份包含音源配置指纹。

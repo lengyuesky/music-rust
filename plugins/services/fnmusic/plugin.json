@@ -1,0 +1,18 @@
+{
+  "id": "fnmusic",
+  "name": "飞牛音乐",
+  "version": "0.1.0",
+  "kind": "service",
+  "protocol": 1,
+  "description": "将飞牛音乐客户端协议适配到宿主曲库、用户和媒体交付能力",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/lxsc-plugin-fnmusic",
+    "linux-arm64": "bin/linux-arm64/lxsc-plugin-fnmusic"
+  },
+  "settings": [],
+  "service": {
+    "segment": "fnmusic",
+    "rootPaths": ["/music", "/trimcon"],
+    "label": "飞牛音乐"
+  }
+}

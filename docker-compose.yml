@@ -1,0 +1,31 @@
+# 生产/本地测试共用示例；LXSC_IMAGE 可指定版本标签或本地构建的镜像。
+# 首次启动前必须设置 LXSC_ADMIN_PASSWORD，至少 12 字符且不同于用户名。
+# 已有用户不会被启动口令覆盖；Compose 不把口令写进镜像。
+# Linux 绑定目录须让 uid/gid 1000 可写，先 mkdir -p data && sudo chown 1000:1000 data。
+services:
+  lxsc:
+    image: ${LXSC_IMAGE:-ghcr.io/lengyuesky/lxsc:latest}
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+      # 本地手工测试：将解包后的 plugin.json 与 bin/ 放到以下类型目录，重启后自动发现。
+      # ./data/plugins/sources/lx/、./data/plugins/platforms/musicsdk/、./data/plugins/services/subsonic/
+      # 或在 volumes 追加只读挂载（目录 id 和 kind 必须与清单一致）：
+      # - ./local-plugins/lx:/data/plugins/sources/lx:ro
+      # 只读绑定适合测试，不能在 /web 中升级/卸载该挂载；正式安装请用插件市场/上传。
+    environment:
+      LXSC_DATA_DIR: /data
+      LXSC_LISTEN: ":8080"
+      LXSC_ADMIN_USER: ${LXSC_ADMIN_USER:-admin}
+      LXSC_ADMIN_PASSWORD: ${LXSC_ADMIN_PASSWORD:?请设置首次启动管理员口令（至少 12 字符）}
+      TZ: Asia/Shanghai
+      # 可选上游代理：容器内 127.0.0.1 是容器自身，请填写容器可达的地址。
+      # LXSC_PROXY: "http://host.docker.internal:7890"
+      # 可选可信反代：两项必须一起配置，仅填写实际代理 CIDR，勿使用 0.0.0.0/0。
+      # LXSC_TRUST_PROXY: "true"
+      # LXSC_TRUSTED_PROXIES: "172.20.0.2/32"
+      # 未发布或需要固定索引时，可指向真实 Release 的 index.json；不能写伪造包链接。
+      # LXSC_PLUGIN_INDEX: ${LXSC_PLUGIN_INDEX:-https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json}
+    stop_grace_period: 20s

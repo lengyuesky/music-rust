@@ -1,0 +1,11 @@
+{
+  "id": "fixture-library-platform",
+  "name": "资料库离线分页测试平台",
+  "description": "返回确定性曲目及有界/异常分页，完全不访问公网。",
+  "version": "0.1.0",
+  "protocol": 1,
+  "kind": "platform",
+  "entry": { "linux-amd64": "bin/platform", "linux-arm64": "bin/platform" },
+  "settings": [],
+  "platform": { "platforms": [{ "id": "fa", "name": "资料库离线平台", "capabilities": ["search.tracks", "track", "songlists"] }] }
+}

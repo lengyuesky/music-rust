@@ -1,0 +1,13 @@
+{
+  "name": "lxsc · 音乐空间",
+  "short_name": "lxsc",
+  "description": "私有音乐空间",
+  "start_url": "/web/",
+  "scope": "/web/",
+  "display": "standalone",
+  "background_color": "#f6f7fa",
+  "theme_color": "#5264d8",
+  "icons": [
+    { "src": "/web/favicon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any maskable" }
+  ]
+}

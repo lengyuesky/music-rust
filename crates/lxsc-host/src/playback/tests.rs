@@ -1,0 +1,2251 @@
+use super::*;
+use crate::{
+    AppState,
+    db::PlaybackEvent,
+    media,
+    media::probe::tests::{HttpAudio, audio, private_network},
+    sources::tests::{DownloadLogs, Mock, Plan, create, manifest, service, track},
+};
+use http::{HeaderMap, header};
+use lxsc_proto::{SourceRole, host::PlaybackClient};
+use std::sync::atomic::Ordering;
+use tracing::instrument::WithSubscriber;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    state: AppState,
+    mock: Arc<Mock>,
+}
+async fn make_fixture(ids: &[(&str, SourceRole)]) -> Fixture {
+    fixture_with_plugins(
+        ids.iter()
+            .map(|(id, role)| manifest(id, *role, false, false, false))
+            .collect(),
+    )
+    .await
+}
+async fn fixture_with_plugins(plugins: Vec<lxsc_proto::Manifest>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::for_test(dir.path()).await;
+    let ids: Vec<_> = plugins.iter().map(|plugin| plugin.id.clone()).collect();
+    let (sources, mock) = service(&state, plugins).await;
+    for id in ids {
+        sources.create(create(&id, None, None)).await.unwrap();
+    }
+    let state = state.with_sources_for_test(sources);
+    private_network(&state.settings).await;
+    let mut track = track("wy", "a");
+    track.id = Some(track.host_id());
+    state
+        .db
+        .cache_catalog_tracks(vec![track], now_ms())
+        .await
+        .unwrap();
+    Fixture {
+        _dir: dir,
+        state,
+        mock,
+    }
+}
+fn request(
+    quality: Quality,
+    delivery: DeliveryPreference,
+    purpose: PlaybackPurpose,
+    record: bool,
+) -> PlaybackPrepareRequest {
+    PlaybackPrepareRequest {
+        user_id: 1,
+        track_id: "tr-wy-a".into(),
+        quality: Some(quality),
+        delivery,
+        purpose,
+        record,
+        client: PlaybackClient {
+            name: "离线测试播放器".into(),
+            session: None,
+        },
+        if_range: None,
+    }
+}
+fn context(method: Method, headers: HeaderMap) -> Arc<ClientRequest> {
+    Arc::new(ClientRequest {
+        id: "client-test".into(),
+        plugin_id: "service".into(),
+        method,
+        headers,
+        client_ip: "127.0.0.1".parse().unwrap(),
+        secure: false,
+    })
+}
+
+struct TransmissionServer {
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for TransmissionServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+async fn transmission_server(bytes: Vec<u8>, mode: &'static str) -> TransmissionServer {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/audio", listener.local_addr().unwrap());
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted=listener.accept()=>{
+                    let (stream,_)=accepted.unwrap(); let bytes=bytes.clone(); let count=count.clone();
+                    connections.spawn(async move {
+                        let mut io=BufReader::new(stream); let mut head=String::new();
+                        loop {
+                            let mut line=String::new(); if io.read_line(&mut line).await.unwrap_or(0)==0 { return; }
+                            head.push_str(&line); if line == "\r\n" { break; }
+                        }
+                        if mode == "probe-timeout" { std::future::pending::<()>().await; }
+                        let proxy=!head.to_ascii_lowercase().contains("range:");
+                        let first=proxy && count.fetch_add(1,Ordering::AcqRel)==0;
+                        let status=if first && mode == "limited" { 429 } else { 200 };
+                        if io.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nETag: \"copy-v1\"\r\nConnection: close\r\nRetry-After: 1\r\n\r\n",bytes.len()).as_bytes()).await.is_err() { return; }
+                        if first && matches!(mode,"broken"|"held") {
+                            let _=io.write_all(&bytes[..bytes.len()/2]).await;
+                            if mode == "held" { std::future::pending::<()>().await; }
+                        } else { let _=io.write_all(&bytes).await; }
+                    });
+                }
+                Some(result)=connections.join_next(),if !connections.is_empty()=>{ result.unwrap(); }
+            }
+        }
+    });
+    TransmissionServer { url, task }
+}
+
+fn test_instance_id(state: &AppState) -> String {
+    state
+        .sources
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|plugin| plugin.id == "normal")
+        .unwrap()
+        .instances[0]
+        .id
+        .clone()
+}
+
+fn assert_source_test_failure(
+    error: &PlaybackError,
+    logs: &DownloadLogs,
+    id: &str,
+    message: &str,
+    reason: &str,
+    detail: &str,
+) {
+    assert_eq!(error.0.code, ErrorCode::Unavailable);
+    assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(error.0.reason.as_deref(), Some(reason));
+    assert_eq!(error.0.message, message);
+    let logs = logs.text();
+    assert_eq!(
+        logs.lines()
+            .filter(|line| line.contains("音源测试取链失败"))
+            .count(),
+        1
+    );
+    for field in [
+        "WARN",
+        "instance_id",
+        id,
+        "platform",
+        "wy",
+        "quality",
+        "320k",
+        "reason",
+        reason,
+        "detail",
+        detail,
+    ] {
+        assert!(logs.contains(field), "失败告警缺少安全诊断字段");
+    }
+    for text in [&error.0.message, &logs] {
+        for private in [
+            "private-fixture-key",
+            "不可信的上游正文",
+            "http://",
+            "https://",
+            "apikey",
+            "audio.invalid",
+        ] {
+            assert!(
+                !text.contains(private),
+                "失败说明与告警不得含凭据、地址或正文"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn 测试取链无候选时区分停用未就绪平台与音质并保留_no_source() {
+    for (mode, message, detail) in [
+        (
+            "disabled",
+            "该音源实例当前已停用，请先启用后再测试",
+            "disabled",
+        ),
+        (
+            "unconfigured",
+            "该音源实例尚未就绪，请检查配置与插件状态",
+            "not_ready",
+        ),
+        (
+            "platform",
+            "该音源实例不支持当前曲目平台（wy）",
+            "unsupported_platform",
+        ),
+        (
+            "quality",
+            "该音源实例未声明支持所选音质",
+            "unsupported_quality",
+        ),
+    ] {
+        let fixture = fixture_with_plugins(vec![manifest(
+            "normal",
+            SourceRole::Normal,
+            false,
+            false,
+            mode == "unconfigured",
+        )])
+        .await;
+        let state = &fixture.state;
+        let id = test_instance_id(state);
+        match mode {
+            "disabled" => {
+                state
+                    .sources
+                    .update(
+                        &id,
+                        crate::sources::InstancePatch {
+                            enabled: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            "platform" | "quality" => {
+                fixture.mock.capabilities(
+                    "normal",
+                    if mode == "platform" { &["tx"] } else { &["wy"] },
+                    &[Quality::Flac],
+                );
+                fixture.mock.restart("normal");
+                state.sources.ensure_ready().await;
+            }
+            _ => {}
+        }
+        let logs = DownloadLogs::default();
+        let error = state
+            .playback
+            .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+            .with_subscriber(logs.dispatch())
+            .await
+            .err()
+            .unwrap();
+        assert_source_test_failure(&error, &logs, &id, message, "no_source", detail);
+        assert!(fixture.mock.calls().is_empty());
+        state.playback.shutdown().await;
+        state.sources.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn 测试取链按协议错误诊断且不泄露原始错误与保持_reason() {
+    for (code, message, reason, detail) in [
+        (
+            ErrorCode::Auth,
+            "音源鉴权失败，请检查 API 密钥或凭据是否有效",
+            "exhausted",
+            "auth",
+        ),
+        (
+            ErrorCode::RateLimited,
+            "音源触发限流或额度用尽，请稍后重试",
+            "exhausted",
+            "rate_limited",
+        ),
+        (
+            ErrorCode::NoQuality,
+            "音源未返回该曲目在所选音质下的可用播放地址",
+            "exhausted",
+            "no_quality",
+        ),
+        (
+            ErrorCode::NotFound,
+            "音源未返回该曲目在所选音质下的可用播放地址",
+            "exhausted",
+            "no_quality",
+        ),
+        (
+            ErrorCode::InvalidResponse,
+            "音源返回了无法识别的响应或地址被安全策略拒绝",
+            "exhausted",
+            "invalid_response",
+        ),
+        (
+            ErrorCode::Timeout,
+            "音源取链超时，请检查网络或上游接口响应速度",
+            "timeout",
+            "timeout",
+        ),
+        (
+            ErrorCode::Upstream,
+            "音源上游接口暂不可用或网络请求失败",
+            "exhausted",
+            "upstream",
+        ),
+    ] {
+        let fixture = make_fixture(&[
+            ("normal", SourceRole::Normal),
+            ("other", SourceRole::Normal),
+        ])
+        .await;
+        let state = &fixture.state;
+        let id = test_instance_id(state);
+        let mut plan = Plan::error(code);
+        plan.result.as_mut().err().unwrap().0.message =
+            "private-fixture-key https://audio.invalid/a?apikey=private-fixture-key 不可信的上游正文".into();
+        fixture.mock.plan("normal", "a", Quality::K320, plan);
+        let logs = DownloadLogs::default();
+        let error = state
+            .playback
+            .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+            .with_subscriber(logs.dispatch())
+            .await
+            .err()
+            .unwrap();
+        assert_source_test_failure(&error, &logs, &id, message, reason, detail);
+        assert!(
+            fixture
+                .mock
+                .calls()
+                .iter()
+                .all(|(plugin, _, _)| plugin == "normal")
+        );
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "unavailable");
+        assert_eq!(body["error"]["reason"], reason);
+        state.playback.shutdown().await;
+        state.sources.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn 测试取链媒体失败区分非音频解码失败上游状态私网和超时() {
+    for (mode, classification, reason, detail) in [
+        (
+            "non_audio",
+            "返回内容不是音频",
+            "exhausted",
+            "media_probe_non_audio",
+        ),
+        (
+            "invalid_audio",
+            "音频解码失败",
+            "exhausted",
+            "media_probe_invalid_audio",
+        ),
+        (
+            "status",
+            "上游 HTTP 状态失败",
+            "exhausted",
+            "media_probe_upstream_status",
+        ),
+        (
+            "private",
+            "私网地址被安全策略拦截",
+            "exhausted",
+            "media_probe_private_address",
+        ),
+        ("timeout", "请求超时", "timeout", "media_probe_timeout"),
+    ] {
+        let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+        let state = &fixture.state;
+        fixture
+            .mock
+            .capabilities("normal", &["wy"], &[Quality::K320]);
+        fixture.mock.restart("normal");
+        state.sources.ensure_ready().await;
+        let id = test_instance_id(state);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(if mode == "non_audio" {
+                "text/html"
+            } else {
+                "audio/mpeg"
+            }),
+        );
+        let server = HttpAudio::start(
+            "不可信的上游正文 private-fixture-key https://audio.invalid/a?apikey=private-fixture-key".as_bytes().to_vec(),
+            if mode == "status" { StatusCode::BAD_GATEWAY } else { StatusCode::OK },
+            headers,
+        ).await;
+        let held = if mode == "timeout" {
+            Some(transmission_server(Vec::new(), "probe-timeout").await)
+        } else {
+            None
+        };
+        if mode == "private" {
+            state
+                .settings
+                .update(
+                    serde_json::json!({"networkAllowPrivate":false})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )
+                .await
+                .unwrap();
+        }
+        let url = held
+            .as_ref()
+            .map_or(server.url.as_str(), |held| held.url.as_str());
+        fixture
+            .mock
+            .plan("normal", "a", Quality::K320, Plan::url(url, Duration::ZERO));
+        let logs = DownloadLogs::default();
+        let error = state
+            .playback
+            .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+            .with_subscriber(logs.dispatch())
+            .await
+            .err()
+            .unwrap();
+        assert_source_test_failure(
+            &error,
+            &logs,
+            &id,
+            &format!("音源已返回地址，但音频可播放性验证失败（{classification}）"),
+            reason,
+            detail,
+        );
+        assert!(!error.0.message.contains(url));
+        assert!(!logs.text().contains(url));
+        state.playback.shutdown().await;
+        state.sources.shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn 合法未声明低档_192k_可以交付但非_chksz_超档仍拒收() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.capabilities(
+        "normal",
+        &["wy"],
+        &[
+            Quality::K128,
+            Quality::K320,
+            Quality::Flac,
+            Quality::Flac24bit,
+            Quality::Master,
+        ],
+    );
+    fixture.mock.restart("normal");
+    state.sources.ensure_ready().await;
+    let id = test_instance_id(state);
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    let mut plan = Plan::url(&server.url, Duration::ZERO);
+    plan.result.as_mut().unwrap().quality = Some(Quality::K192);
+    fixture.mock.plan("normal", "a", Quality::K320, plan);
+    let tested = state
+        .playback
+        .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+        .await
+        .unwrap();
+    assert_eq!(tested.media.quality, Quality::K192);
+    assert_eq!(tested.media.delivery, MediaDelivery::Proxy);
+    assert_eq!(fixture.mock.calls().len(), 1);
+    let mut plan = Plan::url(&server.url, Duration::ZERO);
+    plan.result.as_mut().unwrap().quality = Some(Quality::Flac);
+    fixture.mock.plan("normal", "a", Quality::K320, plan);
+    let logs = DownloadLogs::default();
+    let error = state
+        .playback
+        .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+        .with_subscriber(logs.dispatch())
+        .await
+        .err()
+        .unwrap();
+    assert_source_test_failure(
+        &error,
+        &logs,
+        &id,
+        "音源返回了无法识别的响应或地址被安全策略拒绝",
+        "exhausted",
+        "quality_above_request",
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[test]
+fn 测试失败诊断采用尾部关键事件并对白名单外文本脱敏() {
+    let error = PlaybackError::unavailable("exhausted");
+    let mut events = vec![
+        PlaybackEvent {
+            stage: "music_url".into(),
+            error: Some("auth".into()),
+            ..Default::default()
+        },
+        PlaybackEvent {
+            stage: "music_url".into(),
+            ..Default::default()
+        },
+        PlaybackEvent {
+            stage: "media_probe".into(),
+            error: Some("non_audio".into()),
+            ..Default::default()
+        },
+    ];
+    let (message, detail) = selection::test_failure_diagnostic(&error, &events);
+    assert!(message.contains("返回内容不是音频"));
+    assert_eq!(detail, "media_probe_non_audio");
+    events.push(PlaybackEvent {
+        stage: "attempt".into(),
+        error: Some("budget_timeout".into()),
+        ..Default::default()
+    });
+    let (message, detail) = selection::test_failure_diagnostic(&error, &events);
+    assert_eq!(message, "音源取链超时，请检查网络或上游接口响应速度");
+    assert_eq!(detail, "budget_timeout");
+    for stage in ["music_url", "media_probe", "不可信的上游正文"] {
+        let events = [PlaybackEvent {
+            stage: stage.into(),
+            error: Some("private-fixture-key https://audio.invalid/?apikey=private-fixture-key 不可信的上游正文".into()),
+            ..Default::default()
+        }];
+        let (message, detail) = selection::test_failure_diagnostic(&error, &events);
+        for text in [message.as_str(), detail] {
+            assert!(!text.contains("private-fixture-key"));
+            assert!(!text.contains("http"));
+            assert!(!text.contains("不可信的上游正文"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn 测试取链本机准入忙仍为_503_busy_且带_retry_after() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let id = test_instance_id(state);
+    let mut permits = Vec::new();
+    for _ in 0..4 {
+        permits.push(state.playback.0.requests.acquire(1).await.unwrap());
+    }
+    let logs = DownloadLogs::default();
+    let error = state
+        .playback
+        .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+        .with_subscriber(logs.dispatch())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.0.code, ErrorCode::Busy);
+    assert!(error.0.reason.is_none());
+    assert_eq!(error.0.retry_after_ms, Some(2000));
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "2");
+    let logs = logs.text();
+    for field in [
+        "音源测试取链失败",
+        "instance_id",
+        id.as_str(),
+        "platform",
+        "wy",
+        "reason",
+        "busy",
+    ] {
+        assert!(logs.contains(field));
+    }
+    assert!(!logs.contains("http"));
+    assert!(fixture.mock.calls().is_empty());
+    drop(permits);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 测试取链早期失败不把任意请求文本带入告警() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let id = test_instance_id(state);
+    let private = "https://audio.invalid/a?apikey=private-fixture-key 不可信的上游正文";
+    for (instance, track_id, code) in [
+        (private, private, ErrorCode::NotFound),
+        (id.as_str(), private, ErrorCode::BadRequest),
+    ] {
+        let logs = DownloadLogs::default();
+        let error = state
+            .playback
+            .test_source(1, instance, track_id, Some(Quality::K320))
+            .with_subscriber(logs.dispatch())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.0.code, code);
+        assert!(logs.text().contains("音源测试取链失败"));
+        for text in [&error.0.message, &logs.text()] {
+            for forbidden in [
+                private,
+                "https://",
+                "apikey",
+                "private-fixture-key",
+                "不可信的上游正文",
+            ] {
+                assert!(!text.contains(forbidden));
+            }
+        }
+    }
+    assert!(fixture.mock.calls().is_empty());
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 上游代理断流必须报传输错误并作废坏直链且留下中断诊断() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let server = transmission_server(audio("mp3").await, "broken").await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let context = context(Method::GET, HeaderMap::new());
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Proxy,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            Some("service"),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+    let response = media::deliver_audio(
+        state,
+        media::DeliveryRequest {
+            ticket: prepared.ticket,
+            client_request: context.clone(),
+            disposition: None,
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .is_err()
+    );
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(logs[0].outcome.as_deref(), Some("interrupted"));
+    let events = state
+        .db
+        .playback_log_detail(logs[0].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(events.iter().any(|event| event.stage == "proxy_copy"
+        && matches!(event.error.as_deref(), Some("upstream_read" | "early_eof"))));
+    let candidate = state
+        .sources
+        .candidates(
+            "wy",
+            lxsc_proto::source::SourceAction::MusicUrl,
+            SourceRole::Normal,
+        )
+        .remove(0);
+    assert!(
+        state
+            .sources
+            .schedule(&candidate.id)
+            .unwrap()
+            .iter()
+            .any(|status| status.action == "media" && status.failed == 1)
+    );
+    let recovered = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Proxy,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.mock.calls().len(), 2);
+    let response = media::deliver_audio(
+        state,
+        media::DeliveryRequest {
+            ticket: recovered.ticket,
+            client_request: context,
+            disposition: None,
+        },
+    )
+    .await;
+    assert!(
+        !axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 下游放弃代理仅记中断不惩罚音源且传输准入释放() {
+    use http_body_util::BodyExt;
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let server = transmission_server(audio("mp3").await, "held").await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let context = context(Method::GET, HeaderMap::new());
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Proxy,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            Some("service"),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+    let response = media::deliver_audio(
+        state,
+        media::DeliveryRequest {
+            ticket: prepared.ticket,
+            client_request: context,
+            disposition: None,
+        },
+    )
+    .await;
+    let mut body = response.into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(frame.is_data());
+    drop(frame);
+    drop(body);
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(logs[0].outcome.as_deref(), Some("interrupted"));
+    let events = state
+        .db
+        .playback_log_detail(logs[0].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.error.as_deref() == Some("client_cancelled"))
+    );
+    let candidate = state
+        .sources
+        .candidates(
+            "wy",
+            lxsc_proto::source::SourceAction::MusicUrl,
+            SourceRole::Normal,
+        )
+        .remove(0);
+    assert!(
+        state
+            .sources
+            .schedule(&candidate.id)
+            .unwrap()
+            .iter()
+            .filter(|status| status.action == "media")
+            .all(|status| status.failed == 0)
+    );
+    let permit = state.playback.0.media.acquire(1).await.unwrap();
+    drop(permit);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 严格下载时上游限流仍报_502_并暂停音源而非误报客户端_416() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let server = transmission_server(audio("mp3").await, "limited").await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let error = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Proxy,
+                PlaybackPurpose::Download,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(error.0.reason.as_deref(), Some("exhausted"));
+    let candidate = state
+        .sources
+        .candidates(
+            "wy",
+            lxsc_proto::source::SourceAction::MusicUrl,
+            SourceRole::Normal,
+        )
+        .remove(0);
+    assert!(!state.sources.can_call(&candidate, "wy"));
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 音质等待最多一秒且取消高档在途调用不惩罚源() {
+    let fixture = make_fixture(&[("high", SourceRole::Normal), ("low", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.capabilities("high", &["wy"], &[Quality::Flac]);
+    fixture.mock.capabilities("low", &["wy"], &[Quality::K320]);
+    // 能力是在装载时取得，重启两个 mock 进程让运行记录与声明一致。
+    fixture.mock.restart("high");
+    fixture.mock.restart("low");
+    state.sources.ensure_ready().await;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "high",
+        "a",
+        Quality::Flac,
+        Plan::url(&server.url, Duration::from_secs(2)),
+    );
+    fixture.mock.plan(
+        "low",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::from_millis(10)),
+    );
+    let started = Instant::now();
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::Flac,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepared.media.quality, Quality::K320);
+    assert!(started.elapsed() >= QUALITY_GRACE);
+    assert!(started.elapsed() < Duration::from_millis(1800));
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    let high = state
+        .sources
+        .candidates(
+            "wy",
+            lxsc_proto::source::SourceAction::MusicUrl,
+            SourceRole::Normal,
+        )
+        .into_iter()
+        .find(|candidate| candidate.plugin_id == "high")
+        .unwrap();
+    assert!(
+        state
+            .sources
+            .schedule(&high.id)
+            .unwrap()
+            .iter()
+            .all(|status| status.failed == 0)
+    );
+    assert_eq!(
+        state
+            .sources
+            .call_statistics(&high.id, 1)
+            .unwrap()
+            .total
+            .cancelled,
+        1
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 暂停和本机繁忙不构成普通源确认失败且不得提前调用兜底() {
+    for code in [ErrorCode::Unavailable, ErrorCode::Busy] {
+        let fixture = make_fixture(&[
+            ("normal", SourceRole::Normal),
+            ("fallback", SourceRole::Fallback),
+        ])
+        .await;
+        let state = &fixture.state;
+        fixture
+            .mock
+            .plan("normal", "a", Quality::K320, Plan::error(code.clone()));
+        let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+        fixture.mock.plan(
+            "fallback",
+            "a",
+            Quality::K320,
+            Plan::url(&server.url, Duration::ZERO),
+        );
+        let error = state
+            .playback
+            .prepare(
+                request(
+                    Quality::K320,
+                    DeliveryPreference::Auto,
+                    PlaybackPurpose::Stream,
+                    false,
+                ),
+                Some("service"),
+                context(Method::GET, HeaderMap::new()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            fixture
+                .mock
+                .calls()
+                .iter()
+                .all(|(plugin, _, _)| plugin != "fallback")
+        );
+        if code == ErrorCode::Busy {
+            assert_eq!(error.0.code, ErrorCode::Busy);
+        }
+        state.playback.shutdown().await;
+        state.sources.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn 总预算取消保留已开始的取链阶段并记_timeout_而非静默惩罚() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url("https://media.invalid/a", Duration::from_secs(10)),
+    );
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let prepare = state.playback.prepare_request(
+        request(
+            Quality::K320,
+            DeliveryPreference::Auto,
+            PlaybackPurpose::Stream,
+            true,
+        ),
+        Some("service"),
+        context(Method::GET, HeaderMap::new()),
+        deadline,
+    );
+    assert!(tokio::time::timeout_at(deadline, prepare).await.is_err());
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(logs[0].outcome.as_deref(), Some("failed"));
+    let events = state
+        .db
+        .playback_log_detail(logs[0].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(events.iter().any(|event| event.stage == "music_url_start"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.stage == "prepare" && event.error.as_deref() == Some("timeout"))
+    );
+    let candidate = state
+        .sources
+        .candidates(
+            "wy",
+            lxsc_proto::source::SourceAction::MusicUrl,
+            SourceRole::Normal,
+        )
+        .remove(0);
+    assert!(
+        state
+            .sources
+            .schedule(&candidate.id)
+            .unwrap()
+            .iter()
+            .all(|status| status.failed == 0)
+    );
+    assert_eq!(
+        state
+            .sources
+            .call_statistics(&candidate.id, 1)
+            .unwrap()
+            .total
+            .cancelled,
+        1
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[test]
+fn 音质链尊重声明且特殊同档不互降并归一化_hires() {
+    use selection::{cache_ttl, quality_chain};
+    let declared = [
+        Quality::Master,
+        Quality::Atmos,
+        Quality::Flac24bit,
+        Quality::Flac,
+        Quality::K320,
+        Quality::K128,
+    ];
+    assert_eq!(
+        quality_chain(Quality::Atmos, &declared, &[]),
+        vec![
+            Quality::Atmos,
+            Quality::Flac24bit,
+            Quality::Flac,
+            Quality::K320,
+            Quality::K128
+        ]
+    );
+    assert_eq!(
+        quality_chain(Quality::K320, &declared, &[Quality::K320, Quality::K128]),
+        vec![Quality::K320, Quality::K128]
+    );
+    assert_eq!(
+        serde_json::from_str::<Quality>("\"hires\"").unwrap(),
+        Quality::Flac24bit
+    );
+    assert_eq!(
+        cache_ttl(0, Quality::K320, Quality::K320, "wy", SourceRole::Normal),
+        None
+    );
+    assert_eq!(
+        cache_ttl(-1, Quality::K320, Quality::K320, "wy", SourceRole::Normal),
+        Some(None)
+    );
+    assert_eq!(
+        cache_ttl(-1, Quality::Flac, Quality::K320, "wy", SourceRole::Normal),
+        Some(Some(300_000))
+    );
+    assert_eq!(
+        cache_ttl(-1, Quality::K320, Quality::K320, "tx", SourceRole::Normal),
+        Some(Some(60_000))
+    );
+    assert_eq!(
+        cache_ttl(-1, Quality::K320, Quality::K320, "wy", SourceRole::Fallback),
+        Some(Some(600_000))
+    );
+}
+
+#[tokio::test]
+async fn 预取成功后正常播放复用缓存() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let user = fixture
+        .state
+        .db
+        .create_user(
+            "listener".into(),
+            fixture.state.secret_box.encrypt("password").unwrap(),
+            false,
+            Quality::K320,
+        )
+        .await
+        .unwrap();
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let outcome = fixture
+        .state
+        .playback
+        .prefetch(
+            user.id,
+            "tr-wy-a".into(),
+            Some(Quality::K320),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.warmed);
+    let probes_after_prefetch = server.requests.load(Ordering::Relaxed);
+    assert!(probes_after_prefetch > 0);
+    let prepared = fixture
+        .state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.mock.calls().len(), 1);
+    assert_eq!(
+        server.requests.load(Ordering::Relaxed),
+        probes_after_prefetch,
+        "缓存命中后不应再次探测上游音频"
+    );
+    assert!(
+        fixture
+            .state
+            .playback
+            .consume_ticket(&prepared.ticket, Some("service"), None)
+            .unwrap()
+            .selected
+            .cached
+    );
+    fixture.state.playback.shutdown().await;
+    fixture.state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn ttl关闭时预取跳过上游() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    fixture
+        .state
+        .settings
+        .update(
+            serde_json::json!({"urlCacheTTL": 0})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    let outcome = fixture
+        .state
+        .playback
+        .prefetch(
+            1,
+            "tr-wy-a".into(),
+            Some(Quality::K320),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.warmed && !outcome.cached);
+    assert!(fixture.mock.calls().is_empty());
+    fixture.state.playback.shutdown().await;
+    fixture.state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 预取来源失败不影响调度且不缓存播放失败结论() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let user = fixture
+        .state
+        .db
+        .create_user(
+            "listener".into(),
+            fixture.state.secret_box.encrypt("password").unwrap(),
+            false,
+            Quality::K320,
+        )
+        .await
+        .unwrap();
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::Unavailable),
+    );
+    assert!(
+        fixture
+            .state
+            .playback
+            .prefetch(
+                user.id,
+                "tr-wy-a".into(),
+                Some(Quality::K320),
+                context(Method::GET, HeaderMap::new())
+            )
+            .await
+            .is_err()
+    );
+    let id = instance_id(&fixture.state, "normal");
+    assert!(fixture.state.sources.schedule(&id).unwrap().is_empty());
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let prepared = fixture
+        .state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await;
+    assert!(prepared.is_ok());
+    assert_eq!(fixture.mock.calls().len(), 2);
+    fixture.state.playback.shutdown().await;
+    fixture.state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 同曲同音质并发合并且配置变化作废直链() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::from_millis(150)),
+    );
+    let prepare = || {
+        state.playback.prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+    };
+    let (a, b, c) = tokio::join!(prepare(), prepare(), prepare());
+    assert!(a.is_ok() && b.is_ok() && c.is_ok());
+    assert_eq!(fixture.mock.calls().len(), 1);
+    assert!(fixture.mock.maximum.load(Ordering::Acquire) <= 1);
+    let cached = prepare().await.unwrap();
+    assert_eq!(fixture.mock.calls().len(), 1);
+    let selected = state
+        .playback
+        .consume_ticket(&cached.ticket, Some("service"), None)
+        .unwrap();
+    assert!(selected.selected.cached);
+    state
+        .settings
+        .update(
+            serde_json::json!({"sourceSelection":"speed"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    assert!(prepare().await.is_ok());
+    assert_eq!(fixture.mock.calls().len(), 2);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 音质优先等待在途较高音质而速度优先立即选择低档() {
+    let fixture = make_fixture(&[("high", SourceRole::Normal), ("fast", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.capabilities("high", &["wy"], &[Quality::Flac]);
+    fixture.mock.capabilities("fast", &["wy"], &[Quality::K128]);
+    for plugin in ["high", "fast"] {
+        let instance = state
+            .sources
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == plugin)
+            .unwrap()
+            .instances
+            .remove(0);
+        state
+            .sources
+            .update(
+                &instance.id,
+                crate::sources::InstancePatch {
+                    fields: serde_json::json!({"label":"新能力"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "high",
+        "a",
+        Quality::Flac,
+        Plan::url(&server.url, Duration::from_millis(350)),
+    );
+    fixture.mock.plan(
+        "fast",
+        "a",
+        Quality::K128,
+        Plan::url(&server.url, Duration::from_millis(20)),
+    );
+    state
+        .settings
+        .update(
+            serde_json::json!({"urlCacheTTL":0,"sourceConcurrency":2})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    let response = state
+        .playback
+        .prepare(
+            request(
+                Quality::Flac,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.media.quality, Quality::Flac);
+    state
+        .settings
+        .update(
+            serde_json::json!({"sourceSelection":"speed"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    let response = state
+        .playback
+        .prepare(
+            request(
+                Quality::Flac,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.media.quality, Quality::K128);
+    assert!(fixture.mock.maximum.load(Ordering::Acquire) <= 2);
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+    let high = state
+        .sources
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == "high")
+        .unwrap()
+        .instances
+        .remove(0);
+    assert!(
+        state
+            .sources
+            .schedule(&high.id)
+            .unwrap()
+            .iter()
+            .all(|s| s.failed == 0)
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 源内降档后成功以及所有_normal_失败才顺序兜底() {
+    let fixture = make_fixture(&[
+        ("normal", SourceRole::Normal),
+        ("fallback-a", SourceRole::Fallback),
+        ("fallback-b", SourceRole::Fallback),
+    ])
+    .await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::Flac,
+        Plan::error(ErrorCode::NoQuality),
+    );
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let first = state
+        .playback
+        .prepare(
+            request(
+                Quality::Flac,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.media.quality, Quality::K320);
+    assert_eq!(
+        fixture
+            .mock
+            .calls()
+            .iter()
+            .map(|(_, _, q)| *q)
+            .collect::<Vec<_>>(),
+        vec![Quality::Flac, Quality::K320]
+    );
+    state
+        .settings
+        .update(
+            serde_json::json!({"urlCacheTTL":0})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::NotFound),
+    );
+    fixture.mock.plan(
+        "fallback-a",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::NotFound),
+    );
+    fixture.mock.plan(
+        "fallback-b",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let second = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    let ticket = state
+        .playback
+        .consume_ticket(&second.ticket, Some("service"), None)
+        .unwrap();
+    assert_eq!(ticket.selected.candidate.plugin_id, "fallback-b");
+    let calls = fixture.mock.calls();
+    let a = calls
+        .iter()
+        .position(|(p, _, _)| p == "fallback-a")
+        .unwrap();
+    let b = calls
+        .iter()
+        .position(|(p, _, _)| p == "fallback-b")
+        .unwrap();
+    assert!(a < b);
+    assert!(calls[..a].iter().all(|(p, _, _)| p == "normal"));
+    for p in state
+        .sources
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.source.role == SourceRole::Fallback)
+    {
+        assert!(
+            state
+                .sources
+                .schedule(&p.instances[0].id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 最后等待者取消撤销取链且不会记强失败() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url("http://127.0.0.1:9/audio", Duration::from_secs(20)),
+    );
+    let service = state.playback.clone();
+    let task = tokio::spawn(async move {
+        service
+            .prepare(
+                request(
+                    Quality::K320,
+                    DeliveryPreference::Auto,
+                    PlaybackPurpose::Stream,
+                    false,
+                ),
+                Some("service"),
+                context(Method::GET, HeaderMap::new()),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.mock.in_flight.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+    let _ = task.await;
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+    let instance = &state.sources.list().unwrap()[0].instances[0];
+    assert!(state.sources.schedule(&instance.id).unwrap().is_empty());
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 票据绑定插件_只能一次且过期归还额度并记诊断() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let response = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        state
+            .playback
+            .consume_ticket(&response.ticket, Some("other"), None)
+            .is_none()
+    );
+    assert!(
+        state
+            .playback
+            .consume_ticket(&response.ticket, Some("service"), None)
+            .is_some()
+    );
+    assert!(
+        state
+            .playback
+            .consume_ticket(&response.ticket, Some("service"), None)
+            .is_none()
+    );
+    let response = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    state.playback.0.tickets.expire_now(&response.ticket);
+    state.playback.expire_tickets().await;
+    assert!(
+        state
+            .playback
+            .consume_ticket(&response.ticket, Some("service"), None)
+            .is_none()
+    );
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(logs[0].outcome.as_deref(), Some("expired"));
+    assert!(
+        state
+            .db
+            .playback_log_detail(logs[0].id, Some(1), now_ms())
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .iter()
+            .any(|e| e.stage == "ticket_expired")
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 无声明音源与解码器部署故障返回不同_reason() {
+    let fixture = make_fixture(&[]).await;
+    let state = &fixture.state;
+    let error = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.0.reason.as_deref(), Some("no_source"));
+    assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url("http://127.0.0.1:9/audio", Duration::ZERO),
+    );
+    let service = Playback(Arc::new(Services {
+        db: state.db.clone(),
+        catalog: state.catalog.clone(),
+        sources: state.sources.clone(),
+        outbound: state.outbound.clone(),
+        settings: state.settings.clone(),
+        probe: AudioProbe::new(state.outbound.clone())
+            .with_program(fixture._dir.path().join("missing-ffmpeg")),
+        caches: Arc::new(Mutex::default()),
+        configuration: AsyncMutex::new(String::new()),
+        flights: Arc::new(Mutex::new(HashMap::new())),
+        requests: Admission::new(16, 32, 4),
+        media: Admission::new(32, 0, 4),
+        tickets: Tickets::default(),
+        serial: AtomicI64::new(0),
+        started: AtomicBool::new(false),
+        stop: CancellationToken::new(),
+        tasks: TaskTracker::new(),
+    }));
+    let error = service
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.0.reason.as_deref(), Some("decoder_unavailable"));
+    let instance = &state.sources.list().unwrap()[0].instances[0];
+    let logs = DownloadLogs::default();
+    let error = service
+        .test_source(1, &instance.id, "tr-wy-a", Some(Quality::K320))
+        .with_subscriber(logs.dispatch())
+        .await
+        .err()
+        .unwrap();
+    assert_source_test_failure(
+        &error,
+        &logs,
+        &instance.id,
+        "宿主音频解码器不可用，请检查 FFmpeg 部署",
+        "decoder_unavailable",
+        "decoder_unavailable",
+    );
+    assert!(
+        state
+            .sources
+            .schedule(&instance.id)
+            .unwrap()
+            .iter()
+            .all(|s| s.failed == 0)
+    );
+    service.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 音频跳转与代理字节及_head_和下载非零范围拒绝() {
+    let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let bytes = audio("mp3").await;
+    let server = HttpAudio::start(bytes.clone(), StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let client = context(Method::GET, HeaderMap::new());
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            None,
+            client.clone(),
+        )
+        .await
+        .unwrap();
+    let response = media::deliver_web_audio(state, &prepared.ticket, 1, &client, None).await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()[header::LOCATION], server.url);
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Proxy,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            None,
+            client.clone(),
+        )
+        .await
+        .unwrap();
+    let response = media::deliver_web_audio(
+        state,
+        &prepared.ticket,
+        1,
+        &client,
+        Some(HeaderValue::from_static("attachment; filename=test.mp3")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=test.mp3"
+    );
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
+    let client = context(Method::HEAD, HeaderMap::new());
+    let prepared = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                false,
+            ),
+            None,
+            client.clone(),
+        )
+        .await
+        .unwrap();
+    let response = media::deliver_web_audio(state, &prepared.ticket, 1, &client, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        bytes.len().to_string()
+    );
+    assert!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=100-"));
+    for delivery in [DeliveryPreference::Auto, DeliveryPreference::Proxy] {
+        let error = state
+            .playback
+            .prepare(
+                request(Quality::K320, delivery, PlaybackPurpose::Download, true),
+                None,
+                context(Method::GET, headers.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+fn instance_id(state: &AppState, plugin: &str) -> String {
+    state
+        .sources
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == plugin)
+        .unwrap()
+        .instances
+        .remove(0)
+        .id
+}
+async fn dispatch(state: &AppState, plugin: &str, value: serde_json::Value) {
+    state
+        .sources
+        .update(
+            &instance_id(state, plugin),
+            serde_json::from_value(value).unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn 同层并列请求且下一层在本层全部失败或超时后才开始() {
+    let fixture = make_fixture(&[
+        ("first", SourceRole::Normal),
+        ("second", SourceRole::Normal),
+        ("third", SourceRole::Normal),
+    ])
+    .await;
+    let state = &fixture.state;
+    dispatch(state, "third", serde_json::json!({"tier":2})).await;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    let slow = |code| Plan {
+        result: Err(crate::sources::SourceError::new(code, "离线测试错误")),
+        delay: Duration::from_millis(200),
+    };
+    // 插件自报超时属于非确认失败，仍要继续请求下一层。
+    fixture
+        .mock
+        .plan("first", "a", Quality::K320, slow(ErrorCode::Timeout));
+    fixture
+        .mock
+        .plan("second", "a", Quality::K320, slow(ErrorCode::NotFound));
+    fixture.mock.plan(
+        "third",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    state
+        .settings
+        .update(
+            serde_json::json!({"urlCacheTTL":0,"sourceConcurrency":3})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    let response = state
+        .playback
+        .prepare(
+            request(
+                Quality::K320,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                true,
+            ),
+            Some("service"),
+            context(Method::GET, HeaderMap::new()),
+        )
+        .await
+        .unwrap();
+    let ticket = state
+        .playback
+        .consume_ticket(&response.ticket, Some("service"), None)
+        .unwrap();
+    assert_eq!(ticket.selected.candidate.plugin_id, "third");
+    assert_eq!(ticket.selected.candidate.tier, 2);
+    let calls = fixture.mock.calls();
+    let third = calls.iter().position(|(p, _, _)| p == "third").unwrap();
+    for plugin in ["first", "second"] {
+        assert!(calls[..third].iter().any(|(p, _, _)| p == plugin));
+    }
+    // 第一层两个音源同时在途，第二层只在其全部结束后单独请求。
+    assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 2);
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    let events = state
+        .db
+        .playback_log_detail(logs[0].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    let advance = events
+        .iter()
+        .position(|event| event.stage == "tier_advance")
+        .unwrap();
+    assert_eq!(
+        events[advance].instance_id.as_deref(),
+        Some(instance_id(state, "third").as_str())
+    );
+    assert!(
+        events[..advance]
+            .iter()
+            .filter(|event| event.stage == "music_url")
+            .count()
+            >= 2
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 兜底音源可提为主力且普通音源降为兜底后按层级顺序调用() {
+    let fixture = make_fixture(&[
+        ("normal", SourceRole::Normal),
+        ("backup-a", SourceRole::Fallback),
+        ("backup-b", SourceRole::Fallback),
+    ])
+    .await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("mp3").await, StatusCode::OK, HeaderMap::new()).await;
+    state
+        .settings
+        .update(
+            serde_json::json!({"urlCacheTTL":0})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    let prepare = move || async move {
+        let response = state
+            .playback
+            .prepare(
+                request(
+                    Quality::K320,
+                    DeliveryPreference::Auto,
+                    PlaybackPurpose::Stream,
+                    false,
+                ),
+                Some("service"),
+                context(Method::GET, HeaderMap::new()),
+            )
+            .await
+            .unwrap();
+        state
+            .playback
+            .consume_ticket(&response.ticket, Some("service"), None)
+            .unwrap()
+            .selected
+            .candidate
+    };
+
+    // 兜底提为主力：在本平台主力阶段与普通音源同层竞速，并按 normal 评分。
+    dispatch(state, "backup-a", serde_json::json!({"role":"normal"})).await;
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::NotFound),
+    );
+    fixture.mock.plan(
+        "backup-a",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let selected = prepare().await;
+    assert_eq!(
+        (selected.plugin_id.as_str(), selected.role),
+        ("backup-a", SourceRole::Normal)
+    );
+    assert!(
+        fixture
+            .mock
+            .calls()
+            .iter()
+            .all(|(plugin, _, _)| plugin != "backup-b")
+    );
+    assert!(
+        !state
+            .sources
+            .schedule(&instance_id(state, "backup-a"))
+            .unwrap()
+            .is_empty()
+    );
+
+    // 全部改为兜底：第 1 层 backup-b → 第 2 层 normal → 第 3 层 backup-a，逐个顺序尝试。
+    dispatch(
+        state,
+        "backup-a",
+        serde_json::json!({"role":"fallback","tier":3}),
+    )
+    .await;
+    dispatch(
+        state,
+        "normal",
+        serde_json::json!({"role":"fallback","tier":2}),
+    )
+    .await;
+    fixture.mock.plan(
+        "backup-a",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::NotFound),
+    );
+    fixture.mock.plan(
+        "backup-b",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::NotFound),
+    );
+    fixture.mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let before = fixture.mock.calls().len();
+    let selected = prepare().await;
+    assert_eq!(
+        (selected.plugin_id.as_str(), selected.role),
+        ("normal", SourceRole::Fallback)
+    );
+    let calls: Vec<_> = fixture.mock.calls()[before..]
+        .iter()
+        .map(|(plugin, _, _)| plugin.clone())
+        .collect();
+    let b = calls.iter().position(|p| p == "backup-b").unwrap();
+    let n = calls.iter().position(|p| p == "normal").unwrap();
+    assert!(b < n, "{calls:?}");
+    assert!(!calls.iter().any(|p| p == "backup-a"), "{calls:?}");
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn probe_url_singleflight_survives_cancelled_waiter() {
+    use crate::{
+        settings::{SourceSelection, StreamMode},
+        sources::Candidate,
+    };
+    use axum::{Router, body::Body, response::Response, routing::get};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::net::TcpListener;
+
+    let fixture = make_fixture(&[("probe", SourceRole::Normal)]).await;
+    private_network(&fixture.state.settings).await;
+    let bytes = audio("wav").await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/audio",
+                get(move || {
+                    let bytes = bytes.clone();
+                    let count = count.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Response::new(Body::from(bytes))
+                    }
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let url = format!("http://{address}/audio");
+    let mut track = track("wy", "a");
+    track.id = Some(track.host_id());
+    let candidate = Candidate {
+        id: "src-probe".into(),
+        plugin_id: "probe".into(),
+        name: "probe".into(),
+        fingerprint: "source-fingerprint".into(),
+        role: SourceRole::Normal,
+        tier: 1,
+        capabilities: vec![],
+        created_at: 1,
+    };
+    let playback = fixture.state.playback.clone();
+    let options = Options {
+        fingerprint: playback.fingerprint(),
+        mode: StreamMode::Proxy,
+        selection: SourceSelection::Quality,
+        concurrency: 2,
+        ttl: 60_000,
+        preference: DeliveryPreference::Proxy,
+        secure: false,
+        head: false,
+        prefetch: false,
+        gate: Arc::new(tokio::sync::Semaphore::new(2)),
+    };
+    let events = TraceEvents::default();
+    let first_playback = playback.clone();
+    let first_candidate = candidate.clone();
+    let first_track = track.clone();
+    let first_options = options.clone();
+    let first_events = events.clone();
+    let first_url = url.clone();
+    let first = tokio::spawn(async move {
+        first_playback
+            .probe_url(
+                &first_url,
+                &first_candidate,
+                &first_track,
+                Quality::K320,
+                &first_options,
+                &first_events,
+                false,
+                1,
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let second = tokio::spawn(async move {
+        playback
+            .probe_url(
+                &url,
+                &candidate,
+                &track,
+                Quality::K320,
+                &options,
+                &events,
+                false,
+                1,
+            )
+            .await
+    });
+    first.abort();
+    let result = tokio::time::timeout(Duration::from_secs(3), second)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        result.is_ok(),
+        "second waiter should receive probe result: {result:?}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    server.abort();
+    fixture.state.playback.shutdown().await;
+    fixture.state.sources.shutdown().await;
+}

@@ -1,0 +1,70 @@
+洛雪五平台元数据插件第三方声明
+
+本插件包含 Rust 协议适配、自有 QuickJS 兼容层，以及从 Go 参考版迁移的洛雪 musicSdk 源码和打包产物。原始版权声明与许可注释保留在对应源文件及以下完整许可副本中。本声明不是音乐数据授权，不赋予音乐、歌词、封面或平台接口的使用权，也不承诺平台接口永久可用。
+
+一、插件自身代码
+
+Rust 适配和自有桥接部分按项目 Apache License 2.0 发布，全文位于 licenses/lxsc-APACHE-2.0。下述第三方代码仍分别受其原许可和上游补充协议约束，不能仅按项目 Apache 标签推断全部内容可商用。
+
+二、musicSdk 及其上游
+
+直接来源为 Go 参考版的 js-bridge/vendor。Go 版记录的上游是 XCQ0607/lxserver 的 src/modules/utils 及歌词工具目录，再上游是 lyswhut/lx-music-desktop。
+
+来源地址与历史核对版本
+- https://github.com/XCQ0607/lxserver
+  参考版本 64f4bf24143d26c2a03b86bb0abd16919189b7a8
+  另一个核对版本 5c220b978ac1864d0a367930e579f009dfe7f933
+- https://github.com/lyswhut/lx-music-desktop
+  协议核对版本 9c364b482e5621a1d38b50e8610d2fb974457e6e
+
+这些版本是 Go 当时的核对证据，不是本次重新联网核验，也不证明最初导入版本。最初导入的上游提交未知，完整历史证据原样归档于 licenses/go-vendor-provenance.json。本插件当前完整文件摘要及 bundle 摘要由 rebuild 生成于 licenses/vendor-provenance.json，不冒充原始上游匹配结果。
+
+完整 LICENSE 和 README 中的完整适用协议节
+- licenses/upstream/lxserver-reference/LICENSE
+- licenses/upstream/lxserver-reference/README.protocol.md
+- licenses/upstream/lxserver/LICENSE
+- licenses/upstream/lxserver/README.protocol.md
+- licenses/upstream/lx-music-desktop/LICENSE
+- licenses/upstream/lx-music-desktop/README.protocol.md
+
+lxserver LICENSE 中原有的 File Browser Contributors 声明未删除。lxserver 与 lx-music-desktop README 均明确规定补充协议及其优先关系，涉及非商业使用、音乐数据版权、使用限制和免责声明。部署、分发或使用前必须阅读这些原文；本插件没有替上游解除这些条款。
+
+本插件只保留输入清单中五平台原生元数据能力实际需要的源码。不包含评论、热搜、搜索联想、用户歌单、其他平台或未接入的歌手模块，不提供音频直链能力。
+
+三、再上游来源与证据边界
+
+网易云 crypto 和歌单代码原有 NeteaseCloudMusicApi 来源注释继续保留。
+- https://github.com/Binaryify/NeteaseCloudMusicApi
+- MIT 完整副本：licenses/upstream/NeteaseCloudMusicApi/LICENSE
+  该副本沿用 Go 归档的 npm 4.32.0 许可，不能据此证明最初导入版本。
+
+wp_MusicApi 是 Go 原评论模块引用的历史来源，当前插件没有包含该评论模块；为保留历史审计链，许可仍归档。
+- https://github.com/GitHub-ZC/wp_MusicApi
+  Go 原注释固定引用 bf9307dd138dc8ac6c4f7de29361209d4f5b665f。
+- 完整副本：licenses/upstream/wp_MusicApi/LICENSE
+
+musicSdk/kg/vendors/infSign.min.js 按 Go 已核对的 lxserver 文件保留。未找到其在该上游中另附的独立来源/许可说明，不声称更深层权属审计已完成。
+
+四、Node 打包依赖
+
+版本通过 js-bridge/package-lock.json 固定；运行 bundle 中包含 Buffer 及其两个依赖。esbuild 只用于生成产物，不在插件进程内运行。完整版权与许可全文分别为
+- buffer 6.0.3：licenses/buffer-LICENSE（MIT）
+- base64-js 1.5.1：licenses/base64-js-LICENSE（MIT）
+- ieee754 1.2.1：licenses/ieee754-LICENSE（BSD-3-Clause）
+- esbuild 0.28.2：licenses/esbuild-LICENSE（MIT）
+
+这些完整许可证随 rebuild 生成并纳入逐字节 --check。依赖仅安装在容器卷 /cache/node/lxsc-musicsdk-bundle，不进入源码树。打包保留可用的原版权和许可注释。
+
+五、新增 Rust 直接依赖
+
+日期归一化使用 chrono，Cargo.lock 当前固定为 0.4.45。其完整 MIT / Apache-2.0 双许可及版权声明原样位于 licenses/chrono-LICENSE。其他共享 Rust 运行时及 SDK 依赖继续使用工作区原有依赖与各自许可，版本以 Cargo.lock 为准。
+
+六、迁移修改说明（2026-12-02）
+
+新增最小全局对象、受限 require 和 Buffer/crypto/zlib/iconv/needle/dns 兼容层；实际运行统一复用 lxsc-jsrt，网络统一复用 PluginHttp。crypto 支持二进制视图并规范 PEM 行宽。修改后的 vendor 文件保留显著修改标记。
+
+五平台 SDK 禁止自动重试；酷狗、咪咕歌单与 QQ 榜期不保留跨请求缓存。修正网易云歌单全量分支的真实分页、咪咕封面 Promise 封装、酷我 digest-5 URL、歌词错误分类、部分 SDK 错误吞没和有界分享链接跳转。Rust 侧完成原样 extra、合法 key、时长/音质、协议分页、原生能力清单、错误映射和专辑完整分页。
+
+详细逐文件修改及继承的 Go 差异见 js-bridge/vendor/PATCHES.md。Go 参考版、宿主、协议、插件 SDK 和 lxsc-jsrt 未被本插件修改。
+
+验证全部使用本地 HTTP 和真实 QuickJS / 宿主进程，没有测试或保证公网接口、账号权限、地区限制、上游频控、静态榜单快照或双 ID 兼容在未来仍保持一致。缺失 extra 的最小 musicInfo 无法恢复上游未提供的专有字段；有 extra 时原样优先使用。

@@ -1,0 +1,473 @@
+//! 单候选取链、媒体探测与直链缓存。
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use lxsc_proto::{ErrorCode, Quality, SourceRole, Track, source::SourceAction};
+use tokio::time::Instant;
+
+use super::selection::{Attempt, Failure, Lane, Miss, cache_ttl};
+use super::work::TraceEvents;
+use super::{ATTEMPT_LIMIT, Options, Playback, PlaybackError, Selected};
+use crate::{
+    db::{PlaybackUrl, now_ms},
+    media::probe::{MediaInfo, ProbeError},
+    sources::Candidate,
+};
+
+struct ProbeFlightGuard {
+    caches: Arc<Mutex<super::cache::Caches>>,
+    key: String,
+    generation: u64,
+}
+impl Drop for ProbeFlightGuard {
+    fn drop(&mut self) {
+        let mut caches = self.caches.lock().unwrap();
+        if caches
+            .inflight
+            .get(&self.key)
+            .is_some_and(|(generation, _)| *generation == self.generation)
+        {
+            caches.inflight.remove(&self.key);
+        }
+    }
+}
+
+impl Playback {
+    pub(super) async fn attempt(
+        &self,
+        lane: &Lane,
+        quality: Quality,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+    ) -> Attempt {
+        let _permit = options.gate.acquire().await.map_err(|_| Miss {
+            failure: Failure {
+                inconclusive: true,
+                busy: true,
+                ..Default::default()
+            },
+            stop: true,
+            refresh: false,
+            fatal: Some(PlaybackError::busy()),
+        })?;
+        match tokio::time::timeout(
+            ATTEMPT_LIMIT,
+            self.attempt_inner(lane, quality, options, key, events),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => {
+                events.event(
+                    "attempt",
+                    Some(&lane.candidate),
+                    Some(&lane.track.platform),
+                    Some(quality),
+                    false,
+                    Some("budget_timeout"),
+                    ATTEMPT_LIMIT,
+                );
+                Err(Miss {
+                    failure: Failure {
+                        had_candidate: true,
+                        inconclusive: true,
+                        timed_out: true,
+                        ..Default::default()
+                    },
+                    stop: true,
+                    refresh: false,
+                    fatal: None,
+                })
+            }
+        }
+    }
+    async fn attempt_inner(
+        &self,
+        lane: &Lane,
+        quality: Quality,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+    ) -> Attempt {
+        let started = Instant::now();
+        events.event(
+            "music_url_start",
+            Some(&lane.candidate),
+            Some(&lane.track.platform),
+            Some(quality),
+            false,
+            None,
+            Duration::ZERO,
+        );
+        let result = if options.prefetch {
+            self.0
+                .sources
+                .music_url_for_prefetch(&lane.candidate, &lane.track, quality, lane.original)
+                .await
+        } else {
+            self.0
+                .sources
+                .music_url_for(&lane.candidate, &lane.track, quality, lane.original)
+                .await
+        };
+        events.event(
+            "music_url",
+            Some(&lane.candidate),
+            Some(&lane.track.platform),
+            Some(quality),
+            false,
+            result.as_ref().err().map(|e| e.0.code.as_str()),
+            started.elapsed(),
+        );
+        let response = match result {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(Miss {
+                    failure: Failure {
+                        had_candidate: true,
+                        inconclusive: matches!(
+                            error.0.code,
+                            ErrorCode::Timeout
+                                | ErrorCode::Busy
+                                | ErrorCode::Unavailable
+                                | ErrorCode::Conflict
+                        ),
+                        timed_out: error.0.code == ErrorCode::Timeout,
+                        busy: error.0.code == ErrorCode::Busy,
+                        ..Default::default()
+                    },
+                    stop: error.stops_lane(),
+                    refresh: false,
+                    fatal: None,
+                });
+            }
+        };
+        let actual = response.quality.unwrap_or(quality);
+        // 能力声明限制可请求的档位，不限制上游返回合法的标准降档音质。
+        if actual.rank() > quality.rank() {
+            events.event(
+                "quality_check",
+                Some(&lane.candidate),
+                Some(&lane.track.platform),
+                Some(quality),
+                false,
+                Some("invalid_response"),
+                Duration::ZERO,
+            );
+            if !options.prefetch {
+                self.0
+                    .sources
+                    .report_media(&lane.candidate, &lane.track.platform, false, -1);
+            }
+            return Err(Miss {
+                failure: Failure {
+                    had_candidate: true,
+                    ..Default::default()
+                },
+                stop: true,
+                refresh: false,
+                fatal: None,
+            });
+        }
+        let created_at = self.next_serial();
+        let media = self
+            .probe_url(
+                &response.url,
+                &lane.candidate,
+                &lane.track,
+                actual,
+                options,
+                events,
+                false,
+                created_at,
+            )
+            .await;
+        let media = match media {
+            Ok(media) => media,
+            Err(error) => {
+                return Err(Miss {
+                    failure: Failure {
+                        had_candidate: true,
+                        inconclusive: !error.definite(),
+                        timed_out: error == ProbeError::Timeout,
+                        busy: error == ProbeError::Busy,
+                        decoder_unavailable: error == ProbeError::DecoderUnavailable,
+                    },
+                    stop: error.stops_lane(),
+                    refresh: error.expired(),
+                    fatal: matches!(error, ProbeError::DecoderUnavailable | ProbeError::Busy)
+                        .then(|| PlaybackError::probe(&error)),
+                });
+            }
+        };
+        let selected = Selected {
+            track: lane.track.clone(),
+            candidate: lane.candidate.clone(),
+            url: response.url,
+            quality: actual,
+            media,
+            cached: false,
+            created_at,
+            cache_quality: quality,
+            configuration: options.fingerprint.clone(),
+            origin_key: key.into(),
+        };
+        self.cache_selected(&selected, lane.original, options).await;
+        Ok(selected)
+    }
+
+    pub(super) async fn cached_url(
+        &self,
+        track: &Track,
+        quality: Quality,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+    ) -> Result<Option<Selected>, PlaybackError> {
+        if options.ttl == 0 {
+            return Ok(None);
+        }
+        let cached = self
+            .0
+            .db
+            .playback_url(
+                options.fingerprint.clone(),
+                track.host_id(),
+                quality,
+                now_ms(),
+            )
+            .await
+            .map_err(PlaybackError::database)?;
+        let Some(cached) = cached else {
+            return Ok(None);
+        };
+        let candidate = [SourceRole::Normal, SourceRole::Fallback]
+            .into_iter()
+            .flat_map(|role| {
+                self.0
+                    .sources
+                    .candidates(&track.platform, SourceAction::MusicUrl, role)
+            })
+            .find(|candidate| candidate.id == cached.instance_id);
+        let Some(candidate) = candidate else {
+            let _ = self
+                .0
+                .db
+                .invalidate_playback_url(options.fingerprint.clone(), cached)
+                .await;
+            return Ok(None);
+        };
+        match self
+            .probe_url(
+                &cached.url,
+                &candidate,
+                track,
+                cached.resolved_quality,
+                options,
+                events,
+                true,
+                cached.created_at,
+            )
+            .await
+        {
+            Ok(media) => Ok(Some(Selected {
+                track: track.clone(),
+                candidate,
+                url: cached.url,
+                quality: cached.resolved_quality,
+                media,
+                cached: true,
+                created_at: cached.created_at,
+                cache_quality: cached.quality,
+                configuration: options.fingerprint.clone(),
+                origin_key: key.into(),
+            })),
+            Err(error) => {
+                let _ = self
+                    .0
+                    .db
+                    .invalidate_playback_url(options.fingerprint.clone(), cached)
+                    .await;
+                events.event(
+                    "url_cache_invalidated",
+                    Some(&candidate),
+                    Some(&track.platform),
+                    Some(quality),
+                    true,
+                    Some(error.category()),
+                    Duration::ZERO,
+                );
+                if matches!(error, ProbeError::DecoderUnavailable | ProbeError::Busy) {
+                    Err(PlaybackError::probe(&error))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    // 显式传入缓存代次与取链身份，防止旧探测反馈覆盖并发的新版本。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn probe_url(
+        &self,
+        url: &str,
+        candidate: &Candidate,
+        track: &Track,
+        quality: Quality,
+        options: &Options,
+        events: &TraceEvents,
+        cached: bool,
+        created_at: i64,
+    ) -> Result<MediaInfo, ProbeError> {
+        let direct = options.delivery(url) == lxsc_proto::host::MediaDelivery::Redirect;
+        let key = format!(
+            "{}:{}:{}:{}:{}:{}:{direct}",
+            options.fingerprint,
+            candidate.id,
+            candidate.fingerprint,
+            track.duration_ms,
+            quality.as_str(),
+            url
+        );
+        let previous = self.0.caches.lock().unwrap().probe(&key, now_ms());
+        let started = Instant::now();
+        let result = match previous {
+            Some(value) => value,
+            None => {
+                events.event(
+                    "media_probe_start",
+                    Some(candidate),
+                    Some(&track.platform),
+                    Some(quality),
+                    cached,
+                    None,
+                    Duration::ZERO,
+                );
+                let (generation, mut receiver, leader) = {
+                    let mut caches = self.0.caches.lock().unwrap();
+                    if let Some((generation, receiver)) = caches.inflight.get(&key) {
+                        (*generation, receiver.clone(), false)
+                    } else {
+                        let generation = caches.generation;
+                        let (sender, receiver) = tokio::sync::watch::channel(None);
+                        caches
+                            .inflight
+                            .insert(key.clone(), (generation, receiver.clone()));
+                        let playback = self.clone();
+                        let probe = playback.0.probe.clone();
+                        let url = url.to_owned();
+                        let candidate = candidate.clone();
+                        let track = track.clone();
+                        let options_fingerprint = options.fingerprint.clone();
+                        let caches_ref = Arc::clone(&playback.0.caches);
+                        tokio::spawn(async move {
+                            let _guard = ProbeFlightGuard {
+                                caches: caches_ref,
+                                key: key.clone(),
+                                generation,
+                            };
+                            let value = probe
+                                .inspect(&url, &candidate, &track, quality, direct)
+                                .await;
+                            if playback.fingerprint() == options_fingerprint {
+                                let mut caches = playback.0.caches.lock().unwrap();
+                                if caches.generation == generation {
+                                    caches.put_probe(key.clone(), value.clone(), now_ms());
+                                }
+                            }
+                            let _ = sender.send(Some(value));
+                        });
+                        (generation, receiver, true)
+                    }
+                };
+                let _ = (generation, leader);
+                loop {
+                    if let Some(value) = receiver.borrow().clone() {
+                        break value;
+                    }
+                    if receiver.changed().await.is_err() {
+                        break Err(ProbeError::Busy);
+                    }
+                }
+            }
+        };
+        events.event(
+            "media_probe",
+            Some(candidate),
+            Some(&track.platform),
+            Some(quality),
+            cached,
+            result.as_ref().err().map(ProbeError::category),
+            started.elapsed(),
+        );
+        // 缓存自然过期不罚源；新取链的明确坏内容才是源的强失败。
+        let feedback = match &result {
+            Ok(_) => Some(true),
+            Err(error) if !options.prefetch && !cached && error.definite() => Some(false),
+            _ => None,
+        };
+        if let Some(ok) = feedback {
+            let feedback_key = format!(
+                "{}:{created_at}:{}:{url}",
+                options.fingerprint, candidate.id
+            );
+            if self.fingerprint() == options.fingerprint
+                && self.0.caches.lock().unwrap().feedback(feedback_key, ok)
+            {
+                self.0.sources.report_media(
+                    candidate,
+                    &track.platform,
+                    ok,
+                    if ok {
+                        started.elapsed().as_millis().min(i64::MAX as u128) as i64
+                    } else {
+                        -1
+                    },
+                );
+            }
+        }
+        if let Err(ProbeError::Status {
+            status: 429,
+            retry_ms,
+        }) = &result
+            && !options.prefetch
+        {
+            self.0
+                .sources
+                .backoff_media(candidate, &track.platform, *retry_ms);
+        }
+        result
+    }
+
+    async fn cache_selected(&self, selected: &Selected, requested: Quality, options: &Options) {
+        let Some(ttl) = cache_ttl(
+            options.ttl,
+            requested,
+            selected.quality,
+            &selected.track.platform,
+            selected.candidate.role,
+        ) else {
+            return;
+        };
+        let now = now_ms();
+        for quality in [selected.cache_quality, requested] {
+            let value = PlaybackUrl {
+                quality,
+                expires_at: ttl.map_or(0, |ttl| now.saturating_add(ttl)),
+                ..selected.cache_entry()
+            };
+            if let Err(error) = self
+                .0
+                .db
+                .put_playback_url(options.fingerprint.clone(), value, now)
+                .await
+            {
+                tracing::warn!(%error,"播放直链缓存写入失败");
+            }
+        }
+    }
+}

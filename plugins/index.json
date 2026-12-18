@@ -1,0 +1,40 @@
+{
+  "index": 1,
+  "plugins": [
+    {
+      "id": "lx",
+      "kind": "source",
+      "name": "洛雪音源",
+      "description": "在隔离的 QuickJS 环境中运行洛雪音源脚本",
+      "versions": []
+    },
+    {
+      "id": "chksz",
+      "kind": "source",
+      "name": "ChKSz 音源",
+      "description": "全部普通音源失败后，通过 ChKSz API 为网易云、QQ 音乐和酷狗取播放地址",
+      "versions": []
+    },
+    {
+      "id": "musicsdk",
+      "kind": "platform",
+      "name": "洛雪五平台元数据",
+      "description": "隔离运行洛雪 musicSdk，提供网易云、QQ 音乐、酷我、酷狗和咪咕元数据",
+      "versions": []
+    },
+    {
+      "id": "subsonic",
+      "kind": "service",
+      "name": "Subsonic / OpenSubsonic",
+      "description": "将 Subsonic 与 OpenSubsonic 客户端请求转换为宿主能力调用",
+      "versions": []
+    },
+    {
+      "id": "fnmusic",
+      "kind": "service",
+      "name": "飞牛音乐",
+      "description": "将飞牛音乐客户端协议适配到宿主曲库、用户和媒体交付能力",
+      "versions": []
+    }
+  ]
+}

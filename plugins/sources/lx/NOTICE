@@ -1,0 +1,17 @@
+洛雪音源插件
+
+js-bridge/prelude/lx.js 与 shims/ 的初始内容来自本项目 Go 版 5620d89 的 js-bridge，遵循仓库根 LICENSE 的 Apache-2.0 许可。crypto/zlib/needle/iconv 桥接语义以 Go 版 internal/js/host.go 为参考。
+
+本版本改动：
+- 使用 npm 的 esbuild 在 Docker 中打包，只构建洛雪 prelude，不包含 musicSdk。
+- require 改为无原型的封闭白名单，不再回落到文件或原生模块加载器。
+- 增加 node:url 的常用旧式辅助接口，现代 URL、URLSearchParams、console 和定时器由 lxsc-jsrt 提供。
+- process 只包含兼容存根，不公开插件进程的真实环境变量、参数或文件系统。
+
+Buffer 来自 buffer 6.0.3（feross/buffer），其运行时依赖是 base64-js 与 ieee754，均采用 MIT 许可。
+esbuild 0.28.2 是构建工具，采用 MIT 许可，不作为运行时加载器。
+上述许可全文分别保存在 licenses/ 下，重新打包命令会同时核对这些文本。
+
+重建：LXSC_DX_SLOT=p1 plugins/sources/lx/js-bridge/rebuild
+核对：LXSC_DX_SLOT=p1 plugins/sources/lx/js-bridge/rebuild --check
+依赖安装位置固定为容器 /cache/node/lxsc-lx-prelude，源码树内不安装 npm 依赖。

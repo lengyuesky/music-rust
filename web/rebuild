@@ -1,0 +1,10 @@
+#!/bin/sh
+# 所有 Node/npm 操作均由 Docker 执行，源码目录从不创建 node_modules。
+set -eu
+: "${LXSC_DX_SLOT:?请显式设置 LXSC_DX_SLOT 构建槽位}"
+case "$LXSC_DX_SLOT" in
+  p1|p2) ;;
+  *) printf '%s\n' '前端构建仅使用 p1 或 p2 槽位' >&2; exit 2 ;;
+esac
+root=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+exec "$root/scripts/dx" node /workspace/web/build.mjs "$@"

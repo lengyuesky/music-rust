@@ -1,0 +1,27 @@
+{
+  "id": "fixture-catalog-platform",
+  "name": "曲库可控平台夹具",
+  "description": "隔离测试曲库元数据、能力回落、失败与分页，不访问网络。",
+  "version": "0.1.0",
+  "protocol": 1,
+  "kind": "platform",
+  "entry": { "linux-amd64": "bin/platform", "linux-arm64": "bin/platform" },
+  "settings": [
+    { "key": "failureMode", "label": "失败平台", "type": "select", "required": false, "default": "fc", "options": [{ "value": "none", "label": "不失败" }, { "value": "fc", "label": "第三平台失败" }, { "value": "all", "label": "全部失败" }] },
+    { "key": "errorCode", "label": "失败码", "type": "select", "required": false, "default": "upstream", "options": [{ "value": "upstream", "label": "上游出错" }, { "value": "rate_limited", "label": "限频" }, { "value": "timeout", "label": "超时" }] },
+    { "key": "faDelayMs", "label": "第一平台延迟", "type": "number", "required": false, "default": 0, "min": 0, "max": 2000 },
+    { "key": "fbDelayMs", "label": "第二平台延迟", "type": "number", "required": false, "default": 0, "min": 0, "max": 2000 },
+    { "key": "fcDelayMs", "label": "第三平台延迟", "type": "number", "required": false, "default": 0, "min": 0, "max": 2000 },
+    { "key": "emptyBoards", "label": "榜单返回空", "type": "boolean", "required": false, "default": false },
+    { "key": "repeatBoardPage", "label": "榜单重复页", "type": "boolean", "required": false, "default": false },
+    { "key": "picURL", "label": "联调封面地址", "type": "string", "required": false, "default": "https://cdn.example/track.jpg" },
+    { "key": "nullExtra", "label": "显式空附带数据", "type": "boolean", "required": false, "default": false }
+  ],
+  "platform": {
+    "platforms": [
+      { "id": "fa", "name": "完整能力平台", "capabilities": ["search.tracks", "search.artists", "search.albums", "track", "boards", "songlists", "artist", "artist.albums", "album", "lyric", "pic"] },
+      { "id": "fb", "name": "仅曲目能力平台", "capabilities": ["search.tracks", "track"] },
+      { "id": "fc", "name": "可控失败平台", "capabilities": ["search.tracks", "search.artists", "search.albums", "track", "boards", "songlists", "artist", "artist.albums", "album", "lyric", "pic"] }
+    ]
+  }
+}

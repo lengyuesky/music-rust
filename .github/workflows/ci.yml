@@ -1,0 +1,85 @@
+name: Rust 检查与产物一致性
+
+on:
+  push:
+    branches: [main, rust-rewrite]
+  pull_request:
+  # Release 复用同一组门禁，手动发布时按已验证的 Tag 提交检出。
+  workflow_call:
+    inputs:
+      ref:
+        description: 待检查的精确提交或引用
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ inputs.ref || github.sha }}
+  cancel-in-progress: true
+
+env:
+  LXSC_DX_SLOT: p1
+
+jobs:
+  check:
+    name: 格式、静态检查、测试、清单与提交产物
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 设置 Docker 依赖缓存目录
+        shell: bash
+        run: printf 'LXSC_DX_CACHE_DIR=%s/lxsc-dx\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: 检出源码，不保留写入凭据
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: 源码树不得包含 node_modules
+        shell: bash
+        run: |
+          if [[ -n "$(find . -path './.git' -prune -o -name node_modules -print -quit)" ]]; then
+            printf '%s\n' '源码树包含 node_modules；依赖只能安装到 Docker 缓存卷。' >&2
+            exit 1
+          fi
+      - name: 跨运行缓存 Cargo registry/git 与 npm 缓存
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/lxsc-dx/cargo/registry/index
+            ${{ runner.temp }}/lxsc-dx/cargo/registry/cache
+            ${{ runner.temp }}/lxsc-dx/cargo/git/db
+            ${{ runner.temp }}/lxsc-dx/node/npm-cache
+          key: ${{ runner.os }}-lxsc-dx-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-lxsc-dx-${{ hashFiles('Cargo.lock') }}-
+            ${{ runner.os }}-lxsc-dx-
+      - name: Rust 格式检查
+        run: scripts/dx cargo fmt --all --check
+      - name: Rust 全工作区 Clippy（含所有目标）
+        run: scripts/dx cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Rust 全工作区测试（容器已安装 FFmpeg，覆盖 H4）
+        run: scripts/dx cargo test --locked --workspace
+      - name: 洛雪桥接 JS 与许可产物逐字节检查
+        run: plugins/sources/lx/js-bridge/rebuild --check
+      - name: musicSdk 桥接 JS、来源摘要与许可逐字节检查
+        run: plugins/platforms/musicsdk/js-bridge/rebuild --check
+      # --check 内部依次运行严格 vue-tsc --noEmit、vitest 和 Vite，再比较嵌入产物。
+      - name: 前端严格类型、单元测试与嵌入 SPA 产物一致性
+        run: web/rebuild --check
+      - name: 官方索引与全部五份清单的协议、字段和目录身份校验
+        run: |
+          scripts/dx node scripts/generate-plugin-index.mjs --check plugins/index.json \
+            plugins/sources/lx plugins/sources/chksz plugins/platforms/musicsdk \
+            plugins/services/subsonic plugins/services/fnmusic
+      - name: 构建真实宿主供索引解析回归使用
+        run: scripts/dx cargo build --locked -p lxsc-host --bin lxsc
+      - name: 单架构兼容、双架构打包与真实宿主索引解析回归
+        run: scripts/dx env LXSC_HOST_BINARY=/cache/target/debug/lxsc node --test scripts/plugin-tools.test.mjs
+      - name: 检查结束后源码与提交产物仍保持干净
+        shell: bash
+        run: |
+          test -z "$(find . -path './.git' -prune -o -name node_modules -print -quit)"
+          git diff --exit-code

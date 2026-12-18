@@ -1,0 +1,93 @@
+# 网页取流与播放诊断 API
+
+网页取流和服务插件 `POST /v1/host/playback/prepare` 共用音源选择、真实 FFmpeg 验证、缓存、准入、票据和流式交付。网页使用登录会话中的真实用户，不允许传 `userId` 冒充；内部票据不绑定插件，服务插件票据绑定申请插件及原客户端方法、Range、If-Range。
+
+## `GET /web/api/stream/{id}`，同时支持 HEAD
+
+`{id}` 为宿主曲目 ID，例如 `tr-wy-example`。需要有效登录会话；无需服务插件，也不向网页返回 JSON 票据。
+
+| 参数 | 取值 | 默认值与行为 |
+|---|---|---|
+| `quality` | `128k/192k/320k/flac/flac24bit/master/atmos/atmos_plus/dolby` | 省略取用户默认音质；`hires` 归一为 `flac24bit` |
+| `delivery` | `auto/proxy` | 默认 auto；最终仍由全局 streamMode 与安全上下文决定 |
+| `purpose` | `stream/download` | 默认 stream；download 开启严格范围验证及附件文件名 |
+| `record` | `true/false` | 默认 true，仅记录播放准备及交付诊断 |
+| `secure` | `0/1` | `1` 可主动要求 HTTPS 客户端策略；`0` 不能撤销宿主判定的可信 HTTPS |
+| `ifRange` | HTTP 校验器原文，URL 编码 | 覆盖客户端 `If-Range` 请求头，供重新下载时显式选择校验器 |
+
+未知字段或无效枚举返回 400，包括 `userId`。`secure` 不接受 0/1 以外的值。Range、If-Range 不允许重复头。
+
+示例：
+
+```text
+/web/api/stream/tr-wy-example?quality=flac&delivery=proxy
+/web/api/stream/tr-wy-example?purpose=download&delivery=proxy&ifRange=%22resource-v1%22
+```
+
+### 交付
+
+- **302**：返回已验证直链的 Location，正文为空，`Cache-Control: no-store`、`Referrer-Policy: no-referrer`。宿主不能观察后续客户端直连下载是否成功，因此 redirect 的 success 只表示成功交出跳转。
+- **200/206**：宿主流式代理音频，内存有界，不设置响应体总量上限。使用安全出站，逐跳核对地址；不透传客户端 Cookie、Authorization、X-Lxsc 或上游 trailers。
+- **HEAD**：与对应资源使用相同选择及验证，默认代理取得真实响应头后关闭上游，正文为空。全局 `streamMode=force_redirect` 仍可强制跳转。
+- **416**：范围非法、资源身份或续传响应不匹配；不会把上游错误页面当音频输出。客户端应重新下载整份文件。
+
+非 force_redirect 时，全局 proxy、客户端 delivery=proxy、HEAD、可信 HTTPS 客户端访问 HTTP 直链均采用代理。force_redirect 优先于上述偏好；客户端无法用查询参数绕过该全局策略。
+
+代理保留媒体头白名单：Content-Type、Content-Length、Content-Range、Accept-Ranges、ETag、Last-Modified；带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。download 使用 `attachment`，ASCII 备用文件名与 RFC 5987 UTF-8 `filename*`；文件扩展名来自真实解码格式，不相信源 URL 后缀。
+
+### 严格续传
+
+只接受单一 `bytes=` 范围，多范围拒绝。非零起点下载必须代理，且上游须返回：
+
+1. 206，Content-Range 起止与请求精确匹配，总长合法；
+2. Content-Length 存在时与本次范围字节数匹配；
+3. 与有效 If-Range 相符的强 ETag 或 Last-Modified 日期，弱 ETag 不可用于续传。
+
+请求 `bytes=0-` 可重新拿整份 200；指定有限 end 或 suffix 时采用更保守的精确范围规则。redirect 不能保证非零续传，因此准备时拒绝；仅从零开始或已知覆盖整份文件的 suffix 可跳转。准备返回的媒体 length 始终整文件长，206 的 HTTP Content-Length 则是本次范围长，不能混用。
+
+代理读取错误或未达到声明长度时，响应体返回传输错误，不会以正常 EOF 结束；坏直链及相关探测/换平台结论作废，反馈 normal 的 media 强失败。下游取消只记 interrupted，不惩罚源。宿主能观察上游读取及响应体取消，但最后一帧进入 HTTP 发送缓冲后才发生的下游 socket 写失败不一定可精确区分，诊断不是客户端完整下载确认。
+
+### 准备、缓存与错误
+
+quality 模式优先请求档，允许源内及源间降档；已有较低档成功后，只再等待在途更高档最多 1 秒，不继续扩展候选。speed 模式选最早可播放结果。sourceConcurrency 是同一层内实际在途的取链＋验证上限，home/cross hedge 共享额度。
+
+normal 按实例的调度层级逐层请求（见 [音源 API](sources.md) 的“角色与层级”）：同层并列竞速，本层全部结束且没有成功才开始下一层，层间切换记 `tier_advance` 事件。所在平台 normal 全部失败后，通过 catalog 搜索严格同歌手、同版本、相近时长的换平台候选，同样逐层竞速；normal 全部**确认**失败后才按层级、再按创建顺序逐个 fallback。暂停、本机 busy、取消或预算超时不是确认失败，不为兜底提前截断 normal，但不妨碍进入 normal 的下一层。
+
+同曲目、音质、配置及交付条件准备合并，最后一个等待者取消即取消真实取链和探测。单次取链 4 秒，取链＋探测单次上限 8 秒，真实探测 3 秒，换平台搜索 5 秒，整体准备 30 秒。全局准备准入 16、队列 32、每用户 4，最多等 2 秒；代理传输准入 32、无排队、每用户 4。未消费票据固定 30 秒过期并释放上游连接与额度。
+
+直链按 urlCacheTTL 保存（0 关闭，-1 永久）；降档最多 5 分钟、TX 最多 60 秒、fallback 最多 10 分钟，取最严格上限。探测成功 15 秒，明确失败 3 秒；decoder_unavailable、busy、timeout 不入失败探测缓存。完整失败结论 30 秒，跨平台/fallback 成功结论 30 分钟；重复命中不续期。插件版本/启停、实例启停/内容/能力/调度角色与层级及播放、出站配置指纹改变会作废旧缓存，普通进程重启不改变资源 digest。
+
+错误体采用统一格式：
+
+```json
+{"error":{"code":"unavailable","message":"暂时没有可播放的音频","reason":"exhausted"}}
+```
+
+- 401 unauthorized：未登录；404 not_found：用户或曲目不存在；400 bad_request：参数不合法。
+- 502 unavailable，reason 恰为 `no_source`、`exhausted`、`timeout`、`decoder_unavailable` 之一。
+- 503 busy，本机准入繁忙，带 retryAfterMs 和 Retry-After。
+- 416 range_not_satisfiable，严格续传不安全。
+
+## 播放诊断
+
+均要求登录，普通用户只能查询本人；管理员可查询全部。无权限的日志与不存在的日志统一返回 404。30 天自动清理，每条日志最多最近 100 个事件。`record=false` 不生成诊断；日志不写 now_playing、history、listening_sessions、listening_days 或任何收藏、评分、队列。
+
+### `GET /web/api/playback/logs?page=1&limit=50`
+
+沿用统一分页，page 从 1 开始，limit 默认 50、最大 200：
+
+```json
+{"items": [], "total": 0, "hasMore": false}
+```
+
+每项字段：`id/userId/pluginId/client/playbackKey/trackId/resolvedTrackId/instanceId/instanceName/requestedQuality/quality/delivery/outcome/status/cached/startedAt/updatedAt`。时间为 Unix 毫秒；status 是 HTTP 状态字符串或 null；outcome 可为 preparing、prepared、success、failed、interrupted、expired。`trackId` 是原请求曲目，`resolvedTrackId` 是实际选择曲目；网页 pluginId 为 null。
+
+### `GET /web/api/playback/logs/{id}`
+
+返回 `{"log":日志对象,"events":[事件对象]}`。
+
+### `GET /web/api/playback/logs/{id}/events`
+
+返回 `{"items":[事件对象]}`，与详情采用同一事务内的权限判断。
+
+事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、tier_advance、cross_search、cross_hedge、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。

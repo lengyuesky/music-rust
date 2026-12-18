@@ -1,0 +1,22 @@
+# 构建产物（编译和测试都在 Docker 里做，产物不应落在源码树；以防万一仍忽略）
+/target/
+**/node_modules/
+/web/dist/
+/dist/
+/.ci/
+
+# 运行数据
+/data/
+*.db
+*.db-*
+*.sock
+.env
+.env.*
+*.log
+
+# 本地参考与临时文件（不属于本分支）
+/.ref/
+/.spike/
+/tmp/
+.DS_Store
+/.claude/

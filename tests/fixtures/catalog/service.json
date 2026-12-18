@@ -1,0 +1,11 @@
+{
+  "id": "fixture-catalog-service",
+  "name": "曲库宿主能力调用夹具",
+  "description": "以真实服务插件身份经宿主能力套接字调用曲库接口。",
+  "version": "0.1.0",
+  "protocol": 1,
+  "kind": "service",
+  "entry": { "linux-amd64": "bin/service", "linux-arm64": "bin/service" },
+  "settings": [],
+  "service": { "segment": "catalog-test", "rootPaths": [], "label": "曲库测试服务" }
+}

@@ -1,0 +1,469 @@
+{
+  "originalImportRevision": null,
+  "sourceArchive": "go-vendor-provenance.json",
+  "referenceRepository": "https://github.com/XCQ0607/lxserver",
+  "referenceRevision": "64f4bf24143d26c2a03b86bb0abd16919189b7a8",
+  "note": "Go 审计摘要按其原规则排除补记标记；currentSha256 则覆盖本插件完整文件，两者不冒充同一次审计。",
+  "bundleSha256": "e39a2ded20700dee7eb6005c2aa02239932a98d5333e2c0c41efd7a7a1aa9a99",
+  "files": [
+    {
+      "path": "js-bridge/prelude/sdk.js",
+      "currentSha256": "074f4657a550d991016c41865398be75c09e446336473e38d2ed6bd002ef327d"
+    },
+    {
+      "path": "js-bridge/sdk-entry.js",
+      "currentSha256": "ea6ce79367d5cf197b4f78153f760c90122dd5d53afc0de580c87ae5da82d5f2"
+    },
+    {
+      "path": "js-bridge/shims/crypto.js",
+      "currentSha256": "ae61b0b8734eda9c0e8e01cd7d7169227f9b4a0401a7719f7ed807991537f18a"
+    },
+    {
+      "path": "js-bridge/shims/dns.js",
+      "currentSha256": "5fccd17d101cd3f3595219f7df58339f8e1dd107a9022f77af86ad35e40c5dd2"
+    },
+    {
+      "path": "js-bridge/shims/iconv-lite.js",
+      "currentSha256": "23c137247b12a84521d0457fb09ae387be3ffbb7f2fe251a887bb94e8ed11937"
+    },
+    {
+      "path": "js-bridge/shims/needle.js",
+      "currentSha256": "1babd15b721d704e1c725cce97742ed5cfda75b3dadae12e67dc9b9eadbf2da4"
+    },
+    {
+      "path": "js-bridge/shims/renderer-utils.js",
+      "currentSha256": "beec1b325095c66e3b34c3db607a2717f025cf1f8fccc6e08574ded9d6f12a91"
+    },
+    {
+      "path": "js-bridge/shims/zlib.js",
+      "currentSha256": "422f1c73f7195f357f529dfefa586f877dedbdc491e232313c222e8662554421"
+    },
+    {
+      "path": "js-bridge/vendor/common/lyricUtils/kg.js",
+      "currentSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd",
+      "goArchiveSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd",
+      "referencePath": "src/common/utils/lyricUtils/kg.js",
+      "referenceSha256": "e3caeee2c9f335a8b5a403845bf5f2af7f74274d871aca12f58f9b07a32b3dbd"
+    },
+    {
+      "path": "js-bridge/vendor/common/lyricUtils/util.ts",
+      "currentSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0",
+      "goArchiveSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0",
+      "referencePath": "src/common/utils/lyricUtils/util.ts",
+      "referenceSha256": "ecd1a0313a944a799f4a2bcb64fb0857efeba34f15b9b5330d8b1d010e1460b0"
+    },
+    {
+      "path": "js-bridge/vendor/env.js",
+      "currentSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4",
+      "goArchiveSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4",
+      "referencePath": "src/modules/utils/env.js",
+      "referenceSha256": "51dbd18f01359dd973e90829d6fe77ee033ebf730f42bd7cdea0905417f16fb4"
+    },
+    {
+      "path": "js-bridge/vendor/index.js",
+      "currentSha256": "8d0be5d4e8a6d96ddc319604650b02f0f2c98128aefe96e84ce3707940866897",
+      "goArchiveSha256": "3e0601fcb1a984d6fbf6854df111789a0a44f79a6216e686c2ff515aecbeee71",
+      "referencePath": "src/modules/utils/index.js",
+      "referenceSha256": "f1772c56d0e7dac72d1fc1fe6a3ff87c898644b8e7913b37de25112ece91d76c"
+    },
+    {
+      "path": "js-bridge/vendor/message.js",
+      "currentSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375",
+      "goArchiveSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375",
+      "referencePath": "src/modules/utils/message.js",
+      "referenceSha256": "5d7f78dee5256336f63b6553aed7ef1956feb07e0770c70c681bcae616e44375"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/api-source.js",
+      "currentSha256": "02ebbb57191734f5e00b08308c05c466652bab24c768fa906fba8714db56aa51",
+      "goArchiveSha256": "a973f19e79f5d0cc728b65b2db2c4b3bea5c0a78b22c7ceb828bd96735986a3d",
+      "referencePath": "src/modules/utils/musicSdk/api-source.js",
+      "referenceSha256": "e21d8c0627514329a945fa6551399e478ea7a731fca887109de49588f37fae10"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/album.js",
+      "currentSha256": "d4c0f8eb76f60c90d14a0c9dc862694b5279e438ff50dd80dcd3fcd8a8142571",
+      "goArchiveSha256": "d4c0f8eb76f60c90d14a0c9dc862694b5279e438ff50dd80dcd3fcd8a8142571",
+      "referencePath": "src/modules/utils/musicSdk/kg/album.js",
+      "referenceSha256": "d4c0f8eb76f60c90d14a0c9dc862694b5279e438ff50dd80dcd3fcd8a8142571"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/index.js",
+      "currentSha256": "0ace711c396a23cab56ac369efba026b17ad8b39ad92dbf52383bd3838e2fedb",
+      "goArchiveSha256": "461f2c143322f1343db64fa1ad4a85cac11d4fb502221fefd4eb858491e5759f",
+      "referencePath": "src/modules/utils/musicSdk/kg/index.js",
+      "referenceSha256": "2dd2b14456868bd1f79ee220e8102fc96e70b8a4836c63c5a8b546ed82ba05ce"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/leaderboard.js",
+      "currentSha256": "c4529f355e725a03e29504c76107f083b3ce74102fcf61445982a9703af0ff9a",
+      "goArchiveSha256": "382039e1a1b389a773a1b9ebca4ba6365748c3655f2bba70f5fb3d90b93b6513",
+      "referencePath": "src/modules/utils/musicSdk/kg/leaderboard.js",
+      "referenceSha256": "6aecd628fa598888fe718e44bb4febe1ff9df0546181941509a07e24380b9579"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/lyric.js",
+      "currentSha256": "db5dfc03e9a4749be6e0b28e7d09a16f77be12c9b0c60446cdc811491af6ff81",
+      "goArchiveSha256": "12590cd84a6ef1359ef41cbf495c89ee457f8042a157fd01b748bd98ba8d6ff0",
+      "referencePath": "src/modules/utils/musicSdk/kg/lyric.js",
+      "referenceSha256": "12590cd84a6ef1359ef41cbf495c89ee457f8042a157fd01b748bd98ba8d6ff0"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/musicInfo.js",
+      "currentSha256": "2120cf10c27950a7c2698e9385e7643f6f764c7d369acdded699bb0f50323a19",
+      "goArchiveSha256": "a3c073bbff15cf3d774d1b1485a1afd5d09feb6935b4feff59d1c2fc6f74938e",
+      "referencePath": "src/modules/utils/musicSdk/kg/musicInfo.js",
+      "referenceSha256": "8323b146b47410422ac3e2a0ea95d06b04cc83adc7e2796315bc8025b33f7b37"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/musicSearch.js",
+      "currentSha256": "be93fb34e43767c85e91b2cde56a3dcfa1d6e7ce31b92d7c71364f12488265f7",
+      "goArchiveSha256": "d30923a77cb124f88518b25dcc4dd373d68ab77ce1c62f3c783c269fe72c835f",
+      "referencePath": "src/modules/utils/musicSdk/kg/musicSearch.js",
+      "referenceSha256": "d9c7276b54bb3345534b5362caaf59bcd83660859ad89b0759b4e54451c4906f"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/pic.js",
+      "currentSha256": "63b418a6d662ea5c9fee3632d864182d30d13d21a197d9ba0b80d6806fee2fc4",
+      "goArchiveSha256": "f1ca6721a33e00cdb39a7dea36017df2775c38d1d4cc523c4101c13a61eb14eb",
+      "referencePath": "src/modules/utils/musicSdk/kg/pic.js",
+      "referenceSha256": "f1ca6721a33e00cdb39a7dea36017df2775c38d1d4cc523c4101c13a61eb14eb"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/singer.js",
+      "currentSha256": "5b8d591bd9e677a02d9757935187cee9ace26878c1d98e367de6e836d93552d0",
+      "goArchiveSha256": "c70de2a37082b456d591ae3e7d14d2b802606dd19ae53e0d165be745c22ff070",
+      "referencePath": "src/modules/utils/musicSdk/kg/singer.js",
+      "referenceSha256": "f7ede82b84374f1f6a800c6933f50fed80a34a35e6cd99cb55733bf77d3f38b8"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/songList.js",
+      "currentSha256": "f01a699cac0a77967b288a99b05051c806254e2f6d7fbbcdfee8db0022db540e",
+      "goArchiveSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b",
+      "referencePath": "src/modules/utils/musicSdk/kg/songList.js",
+      "referenceSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/util.js",
+      "currentSha256": "0e67353ea03b5fb0b2885db1b8e86069681ca81b5b8926faf40171ea39f8373e",
+      "goArchiveSha256": "6b1c71fe38a25305f6cfec91f2d2d0085cd2d80c3b9461ac4be409a394fbd578",
+      "referencePath": "src/modules/utils/musicSdk/kg/util.js",
+      "referenceSha256": "6b1c71fe38a25305f6cfec91f2d2d0085cd2d80c3b9461ac4be409a394fbd578"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kg/vendors/infSign.min.js",
+      "currentSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20",
+      "goArchiveSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20",
+      "referencePath": "src/modules/utils/musicSdk/kg/vendors/infSign.min.js",
+      "referenceSha256": "f569256f68d0fbaab90869651251135f4b51a03fa2c2146269f6ef1c2d1fde20"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/album.js",
+      "currentSha256": "55cc4d8811901a8c1e5e5d5f9d209cb62c64eb8bfd0e8c16639062c9be4778fc",
+      "goArchiveSha256": "956d58e12f506e5e1119a42575a333dc46a763c134bda6af4286ea6eaf7a4c0b",
+      "referencePath": "src/modules/utils/musicSdk/kw/album.js",
+      "referenceSha256": "956d58e12f506e5e1119a42575a333dc46a763c134bda6af4286ea6eaf7a4c0b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/index.js",
+      "currentSha256": "b95598b695136dc1299047cb983d9ebd93b3f3aea3c060b40205796ae91c70ce",
+      "goArchiveSha256": "f89cd83da505a85c30225a59ec84b4ddda8c1d860c8fa3de43c259db923cf039",
+      "referencePath": "src/modules/utils/musicSdk/kw/index.js",
+      "referenceSha256": "538898189fb3d82bcf58b4075b6b9bd808dc2226060fac5ccbdf87e02c588e07"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/leaderboard.js",
+      "currentSha256": "5fe9e1244a3491b987aa9e02f409cc4aae6507fd2ffc01a48249528daf138b13",
+      "goArchiveSha256": "4431ef575ac084d9110ea36ca8895b301d3a08dfe798630c97db697ea50ab40e",
+      "referencePath": "src/modules/utils/musicSdk/kw/leaderboard.js",
+      "referenceSha256": "57b3ce1fe9237053b05e41e9b5c5bcf8f769af82069c7f9e5a3907b27fb1c7ac"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/lyric.js",
+      "currentSha256": "cc5a47b30e0d23d19fe132af81fdcc675d1bd82018a278259fc8bc54a26f4a7e",
+      "goArchiveSha256": "c2b464469430edc3d558ce2903e7e7c891faa22b1cc6d261821c8ff5bae2ff91",
+      "referencePath": "src/modules/utils/musicSdk/kw/lyric.js",
+      "referenceSha256": "2045a6334d153df42c4e6754ae8bef43bd9cdbe66d6d15fd23b6c28480001af9"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/musicSearch.js",
+      "currentSha256": "6c1162fe0c59d2b359ab0f4513ab3dda564e391a2c48d5433864cdad2d64aed8",
+      "goArchiveSha256": "3b17d7f57fb3e26fe71d1acc09793ac7ef4eef555ec24f78ac3318ad7c32e8db",
+      "referencePath": "src/modules/utils/musicSdk/kw/musicSearch.js",
+      "referenceSha256": "902d8fda60da199c4c43e4009cd3a6030e0cea9dc9d28f0cb1d1a400a908625d"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/pic.js",
+      "currentSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db",
+      "goArchiveSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db",
+      "referencePath": "src/modules/utils/musicSdk/kw/pic.js",
+      "referenceSha256": "a3d363758d8dc35c771a030eb54c012234f33688422566ba4250e8e77f00f1db"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/songList.js",
+      "currentSha256": "8f1ca72ed032d46a575c0b3ebf170903ce224eedeef599a72771d330b7551c51",
+      "goArchiveSha256": "bcbcadfd5900a6ddcf2dd210d2aaaae55366cf0bfcdec5767b29f79ec44f858b",
+      "referencePath": "src/modules/utils/musicSdk/kw/songList.js",
+      "referenceSha256": "bcbcadfd5900a6ddcf2dd210d2aaaae55366cf0bfcdec5767b29f79ec44f858b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/kw/util.js",
+      "currentSha256": "b1cc7dd2c2b98528e7827024568d78c7ee88a286ffd1e73923d98940b09bf23b",
+      "goArchiveSha256": "b1cc7dd2c2b98528e7827024568d78c7ee88a286ffd1e73923d98940b09bf23b",
+      "referencePath": "src/modules/utils/musicSdk/kw/util.js",
+      "referenceSha256": "b1cc7dd2c2b98528e7827024568d78c7ee88a286ffd1e73923d98940b09bf23b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/album.js",
+      "currentSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233",
+      "goArchiveSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233",
+      "referencePath": "src/modules/utils/musicSdk/mg/album.js",
+      "referenceSha256": "82cc3d14b2476dd55644395b782eeb8854b463887674a9330c531e9c84050233"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/index.js",
+      "currentSha256": "46776f5a3ee4b990fe664f0f0541db8880f138c86c461759e39d46b91201ce12",
+      "goArchiveSha256": "f4f4d6980b9ebd8ff6139103db15a1ab0edeba7542bcf47df1b05719306d2775",
+      "referencePath": "src/modules/utils/musicSdk/mg/index.js",
+      "referenceSha256": "041d3aea013fe3954da43d79d308c18c380e0819c205e81518f233c1419ac809"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/leaderboard.js",
+      "currentSha256": "48b73eaa89ff316427407d57546afa04130f2444d25c2ebb9ffcd5f7cf98ea1b",
+      "goArchiveSha256": "723f997c6e6560b98456bd1b03ca799a8e2e91776cf28d8ef3088fd401029a2e",
+      "referencePath": "src/modules/utils/musicSdk/mg/leaderboard.js",
+      "referenceSha256": "fb6a471fbebef328601304ecd0d1699394d70effca43b0ef084467c9de313dcc"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/lyric.js",
+      "currentSha256": "ec449da341ace85cc0282c549598db271243520158402d3ac2cc6099e897eb3f",
+      "goArchiveSha256": "94fd559417ca9c82a2ac07ad3b2ad6b13e103653f4c0cfa6f9f4f4e4dea7af97",
+      "referencePath": "src/modules/utils/musicSdk/mg/lyric.js",
+      "referenceSha256": "3bac455d69a384d680c6aa8a3f95ee3e303638400d59f61949f66bcb0133df8f"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/musicInfo.js",
+      "currentSha256": "3676f4c71def44e5843b94753a6462794e16c2cb44fe80750c72786308f4a600",
+      "goArchiveSha256": "4f83783ac039ee6911f1289eb2b0db3d7d6ac358a8d6e084c91520fb7af587cd",
+      "referencePath": "src/modules/utils/musicSdk/mg/musicInfo.js",
+      "referenceSha256": "cb8037430f591c8073871d40196a6cce38f941dfd76e271c5969cd9cde5e11b1"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/musicSearch.js",
+      "currentSha256": "b9b926ce8dfd3bb6aab8f9f26e456307e2177b69df292bdcb974206b128c1fdc",
+      "goArchiveSha256": "7b423178c604f9b61a1d022a998a8b92725e0686bd2eaf6557b229b58acb5e27",
+      "referencePath": "src/modules/utils/musicSdk/mg/musicSearch.js",
+      "referenceSha256": "6ee64a00ec653d2edbac48c01731b71660c2b767c57436d6783b674b330acf74"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/pic.js",
+      "currentSha256": "3b51c35ff4b7142e9159266eade1c9d89ca12bb194d9c71366170d00c46c88b1",
+      "goArchiveSha256": "54f96a2240e15065d895abf66184b682dc51c76204e603bb33df35f761fc1ce9",
+      "referencePath": "src/modules/utils/musicSdk/mg/pic.js",
+      "referenceSha256": "54f96a2240e15065d895abf66184b682dc51c76204e603bb33df35f761fc1ce9"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/songId.js",
+      "currentSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b",
+      "goArchiveSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b",
+      "referencePath": "src/modules/utils/musicSdk/mg/songId.js",
+      "referenceSha256": "8faf0d7f05cf70b32f9262ecc6655fda030647288a21d6bbb1afa43bb10ff10b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/songList.js",
+      "currentSha256": "020c7878666b02409df0ee4768157bb7c43d288dcebd9bfb2b5fd7f23673698e",
+      "goArchiveSha256": "3e2f7cd08d5af4bc72b794cf71909290737f5d114647af7e8db6378996f36352",
+      "referencePath": "src/modules/utils/musicSdk/mg/songList.js",
+      "referenceSha256": "3e2f7cd08d5af4bc72b794cf71909290737f5d114647af7e8db6378996f36352"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/utils/index.js",
+      "currentSha256": "38dd771f46b80b9f30ab57baab1396255b0fa9255a65ba97f0d29c0430b9a451",
+      "goArchiveSha256": "eb6348563b3b167899159f175ca0a119c76265f7f626173d6756a459ac6cfbba",
+      "referencePath": "src/modules/utils/musicSdk/mg/utils/index.js",
+      "referenceSha256": "eb6348563b3b167899159f175ca0a119c76265f7f626173d6756a459ac6cfbba"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/mg/utils/mrc.js",
+      "currentSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3",
+      "goArchiveSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3",
+      "referencePath": "src/modules/utils/musicSdk/mg/utils/mrc.js",
+      "referenceSha256": "050739c68d198df88bd95fbd14cd4c1d1c8b4de549165ee8ede422e1ef3d76d3"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/options.js",
+      "currentSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed",
+      "goArchiveSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed",
+      "referencePath": "src/modules/utils/musicSdk/options.js",
+      "referenceSha256": "d9c797daad79b6d9133f53014456685d7bf4fa57d9b8b7bbee4bd8d5cba3c1ed"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/extendDetail.js",
+      "currentSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591",
+      "goArchiveSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591",
+      "referencePath": "src/modules/utils/musicSdk/tx/extendDetail.js",
+      "referenceSha256": "f5c7bad396f8017f24ec2da336a3ddd7810781679c74ac4f439d368828c02591"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/extendSearch.js",
+      "currentSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c",
+      "goArchiveSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c",
+      "referencePath": "src/modules/utils/musicSdk/tx/extendSearch.js",
+      "referenceSha256": "c1fe47de79d959653c40a7df8558fd047ee4bfb8d79fff3558807320e379336c"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/index.js",
+      "currentSha256": "cc45faf40b5f5ae6a5d288e1b07f6253642e456fae451adb95fc7c3e4d0628a6",
+      "goArchiveSha256": "cc45faf40b5f5ae6a5d288e1b07f6253642e456fae451adb95fc7c3e4d0628a6",
+      "referencePath": "src/modules/utils/musicSdk/tx/index.js",
+      "referenceSha256": "be3087c7d2d02d6c26a2192549aa6dcbf38037a85f0344d035062b6a7a0252e1"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/leaderboard.js",
+      "currentSha256": "253510c2bc4f9dd986f14f386049a26401a8f09dc52bc350854d45d383d6fc65",
+      "goArchiveSha256": "9471b80f9badacfb8623faae74d9e2300d512370557bcf408087f9ea94a7de49",
+      "referencePath": "src/modules/utils/musicSdk/tx/leaderboard.js",
+      "referenceSha256": "7f71eea0b39db8a34ba1580058452b7355410cbe4ab1a42cae7070b75b361a59"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/lyric.js",
+      "currentSha256": "98ade13f7fef0e75b10874dc284b0ff8f496086cb80212652fcbf1bf58732141",
+      "goArchiveSha256": "fb6899cf64548ad8b384850cc7cee6cbb82004b33aef8e024d994c23101101e6",
+      "referencePath": "src/modules/utils/musicSdk/tx/lyric.js",
+      "referenceSha256": "fb6899cf64548ad8b384850cc7cee6cbb82004b33aef8e024d994c23101101e6"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/musicInfo.js",
+      "currentSha256": "b0f7a59b5022d37e8188c7458eb4fbfae5f3fab9b103de595825693006a6f8b2",
+      "goArchiveSha256": "b0f7a59b5022d37e8188c7458eb4fbfae5f3fab9b103de595825693006a6f8b2",
+      "referencePath": "src/modules/utils/musicSdk/tx/musicInfo.js",
+      "referenceSha256": "b0f7a59b5022d37e8188c7458eb4fbfae5f3fab9b103de595825693006a6f8b2"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/musicSearch.js",
+      "currentSha256": "101eb3de70502fd92da8229c1158ab0100e656c90d329ee6e544036308ba4b0b",
+      "goArchiveSha256": "2cc15e668ae1e578a14f7aadffca0cbaf9c3b62a120cda8097beda3fddc82d57",
+      "referencePath": "src/modules/utils/musicSdk/tx/musicSearch.js",
+      "referenceSha256": "e5d22c4fbeed4225c5ed44d6c19f927470fd2f689af5a123f376eaa2c068cd29"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/quality.js",
+      "currentSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036",
+      "goArchiveSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036",
+      "referencePath": "src/modules/utils/musicSdk/tx/quality.js",
+      "referenceSha256": "ce79a9ebf68c54061abd7b6da6eef1ae904313df6ead109be9e9360c7be93036"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/singer.js",
+      "currentSha256": "62f55fa6577842cde204ff9b933f640be77099beccc4ee19cd9ab96f67cd41f3",
+      "goArchiveSha256": "06831094f809af96241022ca10b413198aedbee98c49d99fe9f02d6a1861fa9c",
+      "referencePath": "src/modules/utils/musicSdk/tx/singer.js",
+      "referenceSha256": "121f5641d5592770f8bb4eecdba174c05b7b4aa969c8f1ef10e0a42aa3c36ba7"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/tx/songList.js",
+      "currentSha256": "94ee4e2d6a4fdfc009a08a74046c4aa74784d44941e63c90cadb2da93fd18f24",
+      "goArchiveSha256": "6d4eac295ec46be9762640eaf6ae6b1a16e35c15a9d16fbdcf107ebbdf6f6632",
+      "referencePath": "src/modules/utils/musicSdk/tx/songList.js",
+      "referenceSha256": "6d4eac295ec46be9762640eaf6ae6b1a16e35c15a9d16fbdcf107ebbdf6f6632"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/utils.js",
+      "currentSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad",
+      "goArchiveSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad",
+      "referencePath": "src/modules/utils/musicSdk/utils.js",
+      "referenceSha256": "4521fb3c6c31fcac0a75113fb5d8ad11060e99bee34273a39a283fc4786410ad"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/extendDetail.js",
+      "currentSha256": "fcd861876fd0bf418c77bb2a0f50738eadb25f55139371abea0c824500afff79",
+      "goArchiveSha256": "8314000f8351b884207e0dc612bf8699b57fd6ff8864d6f9818162c6530bd6ca",
+      "referencePath": "src/modules/utils/musicSdk/wy/extendDetail.js",
+      "referenceSha256": "460f8169fdb125bbb5b750dd99839fab6ac65a365a776c6e167df5280c29c8b6"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/extendSearch.js",
+      "currentSha256": "e65c4fd8dd6db71d98d86b0b02c0e2e328feddcac5e94472c642e4b5dcbcd95f",
+      "goArchiveSha256": "ec6d04c61a681ce8579df64768f3207bd51f8332e270337a77a5ced9beb40eed",
+      "referencePath": "src/modules/utils/musicSdk/wy/extendSearch.js",
+      "referenceSha256": "ec6d04c61a681ce8579df64768f3207bd51f8332e270337a77a5ced9beb40eed"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/index.js",
+      "currentSha256": "7552f5f96834b789a247315b2843ae3cdd6365d69278e45f197ed36a2b96661b",
+      "goArchiveSha256": "7552f5f96834b789a247315b2843ae3cdd6365d69278e45f197ed36a2b96661b",
+      "referencePath": "src/modules/utils/musicSdk/wy/index.js",
+      "referenceSha256": "df490ddc80cbd3660084350743c0ec9a020f09370ed910865a78bdfd4f3b8b8a"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/leaderboard.js",
+      "currentSha256": "fe77c81d1f070a7a484857d4e10ad2cfefa41af75517f8730b70a18bcfa60d8c",
+      "goArchiveSha256": "6529a2349e20a7186311d47ca09b492e7cc644da33e36baa4c9cfbf20a9b9968",
+      "referencePath": "src/modules/utils/musicSdk/wy/leaderboard.js",
+      "referenceSha256": "6529a2349e20a7186311d47ca09b492e7cc644da33e36baa4c9cfbf20a9b9968"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/lyric.js",
+      "currentSha256": "649c674ec51fa84eee6089dd78953403f6208b8746b4d72279e11408363d3c3b",
+      "goArchiveSha256": "540da278915190ac7bb4ec7614b2e295bbcd3039656683feec19dba49eed8931",
+      "referencePath": "src/modules/utils/musicSdk/wy/lyric.js",
+      "referenceSha256": "540da278915190ac7bb4ec7614b2e295bbcd3039656683feec19dba49eed8931"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicDetail.js",
+      "currentSha256": "1767d1bd39e48656d3c36df11b935c6fd6f19e80f4057930530e9c6b2fe1ba2b",
+      "goArchiveSha256": "7d2ffd18a7a04843ccbb892abe774f2fab032da42517c892f366eb1009d9c415",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicDetail.js",
+      "referenceSha256": "50ce4c7bd2bb61e2d4dc92519308c762472e4c4a5e571539a3ddb54d4efb3393"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicInfo.js",
+      "currentSha256": "014fefb4a5c34795cf9d08cdfd7206beadaa76fa44ef30bff2adf1f05bd2a79e",
+      "goArchiveSha256": "341d04a476b0b1ed63f34f2a6b3e0af09ecc884f825ee1aab7431adebb8ae55b",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicInfo.js",
+      "referenceSha256": "341d04a476b0b1ed63f34f2a6b3e0af09ecc884f825ee1aab7431adebb8ae55b"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/musicSearch.js",
+      "currentSha256": "8875033a02d835d5ac4be5007afc84ef8fab03af161dbda4b937bb32478cc3f7",
+      "goArchiveSha256": "12e247a6afefc4e986d3977410fab9cf2283f4997416a33799baf4273737a3b1",
+      "referencePath": "src/modules/utils/musicSdk/wy/musicSearch.js",
+      "referenceSha256": "7c321e3ec6087ac701153773fe85409a321fea65b7190b7ee7a5e2cf3501f9e2"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/quality.js",
+      "currentSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857",
+      "goArchiveSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857",
+      "referencePath": "src/modules/utils/musicSdk/wy/quality.js",
+      "referenceSha256": "fcde008f82be94565a23942bae50796fde04bc1364c8520bb89c1b3b5672e857"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/songList.js",
+      "currentSha256": "4d38947457f177035ac5ff28b7c0e85e2773553ead92f7310659d9d4c246830e",
+      "goArchiveSha256": "b72e3e758386c961d59d6c8f08305eced407613cb69e84528e253a9b226868ca",
+      "referencePath": "src/modules/utils/musicSdk/wy/songList.js",
+      "referenceSha256": "b72e3e758386c961d59d6c8f08305eced407613cb69e84528e253a9b226868ca"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/utils/crypto.js",
+      "currentSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3",
+      "goArchiveSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3",
+      "referencePath": "src/modules/utils/musicSdk/wy/utils/crypto.js",
+      "referenceSha256": "c3f2440c297640715b719d559dac3e815cd1365720b15d38864f4bf25d4cb1d3"
+    },
+    {
+      "path": "js-bridge/vendor/musicSdk/wy/utils/index.js",
+      "currentSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de",
+      "goArchiveSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de",
+      "referencePath": "src/modules/utils/musicSdk/wy/utils/index.js",
+      "referenceSha256": "bf24bdfaf6206341682b577ec36574e432647ca0f620de2b3195eeb3c84297de"
+    },
+    {
+      "path": "js-bridge/vendor/request.js",
+      "currentSha256": "1193b4aa81f8be9d3dcd09eb46b08af2c49c8e2d6214ee60d7f0823a3cf7eabf",
+      "goArchiveSha256": "2375837926ef6cacb9170b1b4c6951d2c19cf04f85f29d90878d4bb9d13e74df",
+      "referencePath": "src/modules/utils/request.js",
+      "referenceSha256": "686a388a956e25df309f6aee906321d2dd897f0e34f0c7fb25f56b2b0786fd92"
+    }
+  ]
+}

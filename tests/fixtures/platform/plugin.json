@@ -1,0 +1,18 @@
+{
+  "id": "fixture-platform",
+  "name": "示例平台",
+  "version": "0.1.0",
+  "kind": "platform",
+  "protocol": 1,
+  "description": "提供不依赖网络的确定性曲目数据。",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/fixture-platform",
+    "linux-arm64": "bin/linux-arm64/fixture-platform"
+  },
+  "settings": [],
+  "platform": {
+    "platforms": [
+      { "id": "fx", "name": "示例平台", "capabilities": ["search.tracks", "track"] }
+    ]
+  }
+}

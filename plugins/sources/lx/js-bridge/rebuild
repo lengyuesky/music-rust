@@ -1,0 +1,14 @@
+#!/bin/sh
+# 用法：LXSC_DX_SLOT=p1 plugins/sources/lx/js-bridge/rebuild [--check]
+# 所有 npm/node 操作都在容器内，源码树绝不生成 node_modules。
+set -eu
+: "${LXSC_DX_SLOT:?必须显式设置 LXSC_DX_SLOT}"
+root=$(CDPATH= cd -P -- "$(dirname -- "$0")/../../../.." && pwd -P)
+exec "$root/scripts/dx" sh -eu -c '
+    source=/workspace/plugins/sources/lx/js-bridge
+    cache=/cache/node/lxsc-lx-prelude
+    mkdir -p "$cache"
+    cp "$source/package.json" "$source/package-lock.json" "$cache/"
+    npm ci --prefix "$cache" --ignore-scripts --no-audit --no-fund
+    node "$source/build.mjs" "$@"
+' rebuild "$@"

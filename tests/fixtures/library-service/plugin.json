@@ -1,0 +1,11 @@
+{
+  "id": "fixture-library-service",
+  "name": "资料库与统计宿主能力调用夹具",
+  "description": "通过真实 host.sock 调用协议 8.4 的十八项与 8.5 的四项能力，不回显令牌。",
+  "version": "0.1.0",
+  "protocol": 1,
+  "kind": "service",
+  "entry": { "linux-amd64": "bin/service", "linux-arm64": "bin/service" },
+  "settings": [],
+  "service": { "segment": "h5-test", "rootPaths": [], "label": "资料库统计测试服务" }
+}
