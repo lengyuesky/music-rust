@@ -60,6 +60,8 @@ pub(super) fn parse(bytes: &[u8]) -> StoreResult<PluginIndex> {
     Ok(index)
 }
 
+pub(super) const GITHUB_MIRROR_PREFIX: &str = "https://gh-proxy.org/";
+
 pub(super) fn url(value: &str) -> StoreResult<Url> {
     let url = Url::parse(value).map_err(|_| StoreError::Invalid("下载 URL 格式无效".into()))?;
     if value.len() > 4096
@@ -74,6 +76,22 @@ pub(super) fn url(value: &str) -> StoreResult<Url> {
         ));
     }
     Ok(url)
+}
+
+pub(super) fn apply_mirror(target: Url, mirror: bool) -> StoreResult<Url> {
+    if !mirror {
+        return Ok(target);
+    }
+    let is_github = target.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "github.com"
+            || host.ends_with(".github.com")
+            || host.ends_with(".githubusercontent.com")
+    });
+    if !is_github {
+        return Ok(target);
+    }
+    url(&format!("{GITHUB_MIRROR_PREFIX}{target}"))
 }
 
 pub(super) fn newer(candidate: &str, installed: &str) -> bool {
@@ -141,5 +159,41 @@ pub(super) fn view(index: PluginIndex, url: String, installed: &[PluginRecord]) 
         index: index.index,
         url,
         plugins,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_mirror_rewrites_github_urls_only_when_enabled() {
+        let raw = url(
+            "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json",
+        )
+        .unwrap();
+        assert_eq!(
+            apply_mirror(raw.clone(), false).unwrap().as_str(),
+            "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
+        );
+        assert_eq!(
+            apply_mirror(raw, true).unwrap().as_str(),
+            "https://gh-proxy.org/https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
+        );
+
+        let release = url(
+            "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(
+            apply_mirror(release, true).unwrap().as_str(),
+            "https://gh-proxy.org/https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz"
+        );
+
+        let other = url("https://example.com/plugins/index.json").unwrap();
+        assert_eq!(
+            apply_mirror(other, true).unwrap().as_str(),
+            "https://example.com/plugins/index.json"
+        );
     }
 }

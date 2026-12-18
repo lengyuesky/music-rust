@@ -14,6 +14,7 @@ const emit = defineEmits<{ 'update:show': [show: boolean]; installed: [plugin: P
 const { run, busy, error } = useTask()
 const mode = ref('url')
 const installUrl = ref('')
+const useMirror = ref(localStorage.getItem('lxsc.pluginMirror') === '1')
 const upload = ref<File | null>(null)
 const upgrade = ref(false)
 const preview = ref<Preview | null>(null)
@@ -35,7 +36,7 @@ async function cancelPreview(): Promise<void> {
   if (current) await deleteStaging(current.confirmToken)
   preview.value = null; trusted.value = false
 }
-function resetForm(): void { mode.value = 'url'; installUrl.value = ''; upload.value = null; upgrade.value = props.defaultUpgrade; trusted.value = false; submitted.value = false; phase.value = null }
+function resetForm(): void { mode.value = 'url'; installUrl.value = ''; useMirror.value = localStorage.getItem('lxsc.pluginMirror') === '1'; upload.value = null; upgrade.value = props.defaultUpgrade; trusted.value = false; submitted.value = false; phase.value = null }
 function chooseFile(event: Event): void { upload.value = (event.target as HTMLInputElement).files?.[0] ?? null }
 async function acceptPreview(next: Preview): Promise<void> {
   // 离开页面时仍可能有迟到的预检响应；拿到令牌后补做 keepalive 清理。
@@ -49,7 +50,7 @@ async function preflight(): Promise<void> {
     if (mode.value === 'url') {
       const value = installUrl.value.trim()
       if (!safeExternalUrl(value) || new URL(value).hash || value.length > 4096) throw new Error('请填写不含凭据或片段的完整 HTTP(S) 插件包 URL（最多 4096 字符）')
-      await acceptPreview(await api<Preview>('/plugins/install/url/preview', { method: 'POST', body: { url: value, upgrade: upgrade.value } }))
+      await acceptPreview(await api<Preview>('/plugins/install/url/preview', { method: 'POST', body: { url: value, upgrade: upgrade.value, mirror: useMirror.value } }))
     } else {
       const file = upload.value
       if (!file || !file.name.toLowerCase().endsWith('.tar.gz') || !file.size || file.size > 128 * 1048576) throw new Error('请选择非空且不超过 128 MiB 的 .tar.gz 插件包')
@@ -124,6 +125,7 @@ onUnmounted(() => { disposed = true; clearInterval(timer); window.removeEventLis
         <n-tabs v-model:value="mode" type="line" class="section-toolbar">
           <n-tab-pane name="url" tab="URL 安装" :disabled="busy">
             <n-form-item label="完整插件包 URL"><n-input v-model:value="installUrl" :disabled="busy" :maxlength="4096" placeholder="https://…/plugin.tar.gz" /></n-form-item>
+            <n-checkbox v-model:checked="useMirror" :disabled="busy">使用 GitHub 镜像加速（gh-proxy.org，仅对 GitHub 地址生效）</n-checkbox>
           </n-tab-pane>
           <n-tab-pane name="upload" tab="本地 .tar.gz 上传" :disabled="busy">
             <label class="file-picker"><input type="file" accept=".tar.gz" :disabled="busy" @change="chooseFile" /><span>{{ upload ? `${upload.name} · ${size(upload.size)}` : '选择 .tar.gz 插件包（最多 128 MiB）' }}</span></label>

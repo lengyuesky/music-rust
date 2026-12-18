@@ -453,13 +453,20 @@ async fn settings(
 #[serde(deny_unknown_fields)]
 struct IndexQuery {
     url: Option<String>,
+    #[serde(default)]
+    mirror: bool,
 }
 async fn index(
     State(state): State<AppState>,
     _: AdminUser,
     WebQuery(query): WebQuery<IndexQuery>,
 ) -> Result<Json<crate::plugins::store::IndexView>, WebError> {
-    Ok(Json(state.plugin_store.index(query.url.as_deref()).await?))
+    Ok(Json(
+        state
+            .plugin_store
+            .index(query.url.as_deref(), query.mirror)
+            .await?,
+    ))
 }
 async fn install_index(
     State(state): State<AppState>,
@@ -484,6 +491,8 @@ struct UrlRequest {
     url: String,
     #[serde(default)]
     upgrade: bool,
+    #[serde(default)]
+    mirror: bool,
 }
 async fn preview_url(
     State(state): State<AppState>,
@@ -493,7 +502,7 @@ async fn preview_url(
     Ok(Json(
         state
             .plugin_store
-            .preview_url(user.id, &request.url, request.upgrade)
+            .preview_url(user.id, &request.url, request.upgrade, request.mirror)
             .await?,
     ))
 }

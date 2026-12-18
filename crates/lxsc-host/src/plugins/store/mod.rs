@@ -118,6 +118,8 @@ pub(crate) struct IndexInstall {
     pub(crate) version: String,
     #[serde(default)]
     pub(crate) upgrade: bool,
+    #[serde(default)]
+    pub(crate) mirror: bool,
 }
 
 #[derive(Serialize)]
@@ -204,20 +206,21 @@ impl PluginStore {
         Ok(lock.lock_owned().await)
     }
 
-    pub(crate) async fn index(&self, url: Option<&str>) -> StoreResult<IndexView> {
-        let (index, url) = self.read_index(url).await?;
+    pub(crate) async fn index(&self, url: Option<&str>, mirror: bool) -> StoreResult<IndexView> {
+        let (index, url) = self.read_index(url, mirror).await?;
         Ok(index::view(index, url, &self.0.db.plugins().await?))
     }
 
-    async fn read_index(&self, url: Option<&str>) -> StoreResult<(PluginIndex, String)> {
+    async fn read_index(&self, url: Option<&str>, mirror: bool) -> StoreResult<(PluginIndex, String)> {
         self.ensure_open()?;
-        let url = index::url(url.unwrap_or(&self.0.default_index))?;
-        let origin = url.to_string();
+        let original = index::url(url.unwrap_or(&self.0.default_index))?;
+        let origin = original.to_string();
+        let request_url = index::apply_mirror(original, mirror)?;
         let response = self
             .0
             .outbound
             .execute(
-                Request::new(Method::GET, url),
+                Request::new(Method::GET, request_url),
                 RequestOptions {
                     max_body_bytes: Some(INDEX_MAX_BYTES),
                     total_timeout: Some(INDEX_TIMEOUT),
@@ -234,7 +237,9 @@ impl PluginStore {
 
     pub(crate) async fn install_index(&self, request: IndexInstall) -> StoreResult<PluginRecord> {
         let permit = self.admit().await?;
-        let (index, index_url) = self.read_index(request.index_url.as_deref()).await?;
+        let (index, index_url) = self
+            .read_index(request.index_url.as_deref(), request.mirror)
+            .await?;
         let plugin = index
             .plugins
             .iter()
@@ -248,7 +253,7 @@ impl PluginStore {
             })
             .ok_or(StoreError::Invalid("索引中不存在所选的协议兼容版本".into()))?;
         let downloaded = self
-            .download(&version.url, Some((&version.sha256, version.size)))
+            .download(&version.url, Some((&version.sha256, version.size)), request.mirror)
             .await?;
         let package = self.unpack(downloaded).await?;
         verify_identity(&package.manifest, &plugin.id, plugin.kind, &version.version)?;
@@ -270,10 +275,11 @@ impl PluginStore {
         owner: i64,
         url: &str,
         upgrade: bool,
+        mirror: bool,
     ) -> StoreResult<Preview> {
         let permit = self.admit().await?;
         let origin_url = index::url(url)?.to_string();
-        let downloaded = self.download(&origin_url, None).await?;
+        let downloaded = self.download(&origin_url, None, mirror).await?;
         let package = self.unpack(downloaded).await?;
         self.stage(
             owner,

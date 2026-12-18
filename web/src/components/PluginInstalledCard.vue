@@ -11,7 +11,7 @@ import ErrorNotice from './ErrorNotice.vue'
 import Glyph from './Glyph.vue'
 import PluginManualInstallModal from './PluginManualInstallModal.vue'
 
-const props = defineProps<{ plugin: Plugin; summary: string; indexPlugin?: IndexPlugin; indexUrl?: string }>()
+const props = defineProps<{ plugin: Plugin; summary: string; indexPlugin?: IndexPlugin; indexUrl?: string; mirror?: boolean }>()
 const emit = defineEmits<{ updated: [plugin: Plugin]; removed: [id: string]; changed: [reloadInstalled: boolean] }>()
 const router = useRouter()
 // 每张卡片拥有自己的任务，操作一个插件不会锁住其他插件。
@@ -48,7 +48,7 @@ async function upgrade(): Promise<void> {
   if (!props.indexUrl || !version) throw new Error('当前索引没有此插件的兼容版本，请使用上传升级')
   action.value = 'upgrade'
   try {
-    const response = await api<{ plugin: Plugin }>('/plugins/install/index', { method: 'POST', body: { indexUrl: props.indexUrl, id: props.plugin.id, version: version.version, upgrade: true } })
+    const response = await api<{ plugin: Plugin }>('/plugins/install/index', { method: 'POST', body: { indexUrl: props.indexUrl, id: props.plugin.id, version: version.version, upgrade: true, mirror: Boolean(props.mirror) } })
     emit('updated', response.plugin)
   } finally {
     // 升级失败也核对回滚后的真实状态，不把刷新错误混入操作错误。
