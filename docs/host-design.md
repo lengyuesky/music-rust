@@ -56,7 +56,7 @@ docs/                        插件协议、内部开发指南与十一个领域
 | `trust_proxy` | `LXSC_TRUST_PROXY` | `false` | 环境支持 true/false/1/0；只有可信来源的转发头影响 HTTPS 与客户端地址 |
 | `trusted_proxies` | `LXSC_TRUSTED_PROXIES` | `[]` | YAML 是 CIDR 数组，环境用逗号分隔；启用 trust_proxy 时不能为空，不接受 IPv4 映射 IPv6 网段 |
 | `log_level` | `LXSC_LOG_LEVEL` | `info` | error/warn/info/debug |
-| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json` | 可指向真实 Release 索引或第三方 HTTP(S) 索引 |
+| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json` | 可指向真实 Release 索引或第三方 HTTP(S) 索引 |
 
 播放、曲库、封面和 `network*` 为数据库中的运行时设置，不属于启动 YAML。网络下发含 `allowPrivate` 和三个数值上限，代理仍固定取启动配置。
 

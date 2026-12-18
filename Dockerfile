@@ -52,7 +52,8 @@ COPY LICENSE /usr/share/licenses/lxsc/LICENSE
 COPY web/NOTICE /usr/share/licenses/lxsc/web/NOTICE
 COPY crates/lxsc-host/assets/web/NOTICE.txt /usr/share/licenses/lxsc/web/NOTICE.txt
 ENV LXSC_DATA_DIR=/data LXSC_LISTEN=:8080 TZ=Asia/Shanghai
-LABEL org.opencontainers.image.source="https://github.com/lengyuesky/lxsc" \
+LABEL org.opencontainers.image.source="https://github.com/lengyuesky/music-rust" \
+      org.opencontainers.image.description="Rust 自托管多平台音乐聚合与播放服务" \
       org.opencontainers.image.licenses="Apache-2.0 AND LGPL-2.1-or-later"
 USER lxsc
 WORKDIR /data

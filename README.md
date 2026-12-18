@@ -6,11 +6,11 @@
 
 生产镜像支持 `linux/amd64`、`linux/arm64`，只包含宿主和最小静态 FFmpeg，**不预装任何插件**。插件由管理员在 `/web/` 市场安装、上传可信插件包，或放入数据目录作本地测试。
 
-> 这是 Rust 插件化版本，不兼容 Go 版数据库和旧的 SDK worker 等配置。请使用新的数据目录，不要直接挂载有价值的旧库。首个 Rust Release 发布前，官方索引仅有插件介绍，`versions: []` 是合法的未发布状态；没有伪造哈希或占位下载链接。此时请使用下文的本地构建与插件测试流程，不要把尚未切换到 Rust 的历史 `latest` 镜像当作本版本。
+> 这是纯 Rust 插件化版本，不兼容早期 Go 版数据库和旧的 SDK worker 等配置。请使用新的数据目录，不要直接挂载有价值的旧库。`main` 分支已通过 GitHub Actions 自动构建并推送 `ghcr.io/lengyuesky/music-rust:latest` 双架构镜像；首个正式 Release 发布前，官方插件索引仅有插件介绍（`versions: []`），没有伪造哈希或占位下载链接，此时请使用下文的本地插件打包与手工测试流程安装插件。
 
 ## Docker Compose：5 分钟部署
 
-准备 Docker Engine / Docker Desktop 与 Compose v2，取得本仓库的 Rust 版本。正式发布后可以使用根目录的 [docker-compose.yml](docker-compose.yml)：
+准备 Docker Engine / Docker Desktop 与 Compose v2，直接使用根目录的 [docker-compose.yml](docker-compose.yml) 即可拉取 `ghcr.io/lengyuesky/music-rust:latest` 启动服务：
 
 ```sh
 mkdir -p data
@@ -37,15 +37,25 @@ docker compose logs -f lxsc
 
 ### 镜像与索引版本
 
+容器镜像统一发布到 GitHub Container Registry（`ghcr.io/lengyuesky/music-rust`），同时支持 `linux/amd64` 与 `linux/arm64`：
+
+- `latest` / `main` / `sha-<7位哈希>`：推送到 `main` 分支或手动触发[容器构建工作流](.github/workflows/docker.yml)时自动构建并更新。
+- `vX.Y.Z` / `X.Y.Z`：打版本 Tag 触发 [Release 工作流](.github/workflows/release.yml)时与双架构插件包一并发布（正式版同步更新 `latest`，预发布不更新 `latest`）。
+
 ```sh
-# 使用某次已发布的 Rust 版本，而不是自动跟随 latest。
-export LXSC_IMAGE=ghcr.io/lengyuesky/lxsc:v0.1.0
+# 跟随 main 分支最新构建镜像（docker-compose.yml 默认值）
+export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:latest
+
+# 或锁定到某次提交 / 已发布的版本 Tag
+# export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:sha-f2180df
+# export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:v0.1.0
+
 # main 索引更新 PR 尚未合并，或希望固定某次发布时，显式选择其真实索引资产。
 # 只有该 Release 已经发布且资产存在时才使用以下地址。
-# export LXSC_PLUGIN_INDEX=https://github.com/lengyuesky/lxsc/releases/download/v0.1.0/index.json
+# export LXSC_PLUGIN_INDEX=https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/index.json
 ```
 
-Compose 中可取消 `LXSC_PLUGIN_INDEX` 示例行的注释，或在 `data/config.yaml` 设置 `plugin_index`。宿主默认读取 `https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json`。Release 根据真实双架构包计算 SHA-256 和 size，先公开 `index.json` 资产，再为稳定发布创建更新 `main/plugins/index.json` 的 PR；**PR 合并后默认市场才出现这些版本**。仓库须允许 Actions 创建 PR；若分支保护或仓库设置阻止自动 PR，维护者可手工合并已发布索引。预发布只提供 Release 索引，不进入稳定市场，也不更新镜像 `latest`。
+Compose 中可取消 `LXSC_PLUGIN_INDEX` 示例行的注释，或在 `data/config.yaml` 设置 `plugin_index`。宿主默认读取 `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json`。Release 根据真实双架构包计算 SHA-256 和 size，先公开 `index.json` 资产，再为稳定发布创建更新 `main/plugins/index.json` 的 PR；**PR 合并后默认市场才出现这些版本**。仓库须允许 Actions 创建 PR；若分支保护或仓库设置阻止自动 PR，维护者可手工合并已发布索引。预发布只提供 Release 索引，不进入稳定市场，也不更新镜像 `latest`。
 
 ### 本地源码构建与手工插件测试
 
@@ -109,7 +119,7 @@ Compose 还提供只读绑定某个本地插件目录的注释示例。它适合
 | `trust_proxy` | `LXSC_TRUST_PROXY` | `false` | 环境支持 `true/false/1/0`；启用时必须指定可信网段 |
 | `trusted_proxies` | `LXSC_TRUSTED_PROXIES` | `[]` | YAML 为 CIDR 数组；环境为逗号分隔的 IPv4/IPv6 CIDR，不接受 IPv4 映射 IPv6 |
 | `log_level` | `LXSC_LOG_LEVEL` | `info` | `error` / `warn` / `info` / `debug` |
-| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json` | HTTP(S) 插件索引，支持固定 Release / 第三方索引 |
+| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json` | HTTP(S) 插件索引，支持固定 Release / 第三方索引 |
 
 容器 `TZ=Asia/Shanghai` 影响运行环境；听歌统计按固定北京时间归日。容器里的 `127.0.0.1` 指容器自身，代理应使用容器实际可达的地址。公网限制关闭远端 DNS 捷径，`socks5h` 不会绕过逐跳目标检查。
 
@@ -186,9 +196,10 @@ LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
 
 打包校验协议、清单、目标入口、普通文件与大小限制，使用固定元数据的 ustar/gzip，保留 `NOTICE`、`LICENSE`、`licenses/`、`resources/` 和已有 vendor 修改说明，不把源码或 `node_modules` 塞进包。索引工具从包内清单和实际压缩字节生成一个 `url` / `sha256` / `size`，官方索引模式拒绝单架构包。
 
-### CI / Release
+### CI / 容器构建 / Release
 
 - [CI](.github/workflows/ci.yml)：PR、`main` / `rust-rewrite` push；格式、严格 Clippy、全工作区测试（含 FFmpeg）、两份 JS 桥和 SPA 产物一致性、全部清单与索引校验、打包工具与真实宿主解析回归。
+- [容器镜像构建](.github/workflows/docker.yml)：`main` 分支推送（自动跳过纯文档与索引更新）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验后，合并发布为 `ghcr.io/lengyuesky/music-rust` 的双架构清单（`latest`、`main`、`sha-<短哈希>` 及可选自定义标签）。
 - [Release](.github/workflows/release.yml)：`v*` Tag 或手动指定已有 Tag；先强制 Tag 与 workspace / 五插件版本一致，再复用完整 CI。镜像 Tag 最长 128 字符，不支持 SemVer 的 `+` 构建元信息。在 `ubuntu-latest` 的 amd64 与 `ubuntu-24.04-arm` 的 arm64 原生 runner 上使用 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`，strip 并检查无解释器 / 动态库依赖。
 - 发布两个宿主二进制、五个双架构插件包、`SHA256SUMS`、`index.json` 及许可；`Dockerfile --target ci` 从 `.ci/bin/${TARGETARCH}/lxsc` 复用宿主，不重复编译。两个架构的镜像 digest 都经过 MP3 / FLAC 实际解码后才合并标签，不依赖 QEMU。
 - 已公开的版本不覆盖，只能续传草稿或发布新 Tag。稳定 Release 的默认索引通过独立 PR 更新，不绕过分支保护；需在仓库 Actions 设置中允许创建 PR。

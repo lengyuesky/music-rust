@@ -4,7 +4,7 @@
 # Linux 绑定目录须让 uid/gid 1000 可写，先 mkdir -p data && sudo chown 1000:1000 data。
 services:
   lxsc:
-    image: ${LXSC_IMAGE:-ghcr.io/lengyuesky/lxsc:latest}
+    image: ${LXSC_IMAGE:-ghcr.io/lengyuesky/music-rust:latest}
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -27,5 +27,5 @@ services:
       # LXSC_TRUST_PROXY: "true"
       # LXSC_TRUSTED_PROXIES: "172.20.0.2/32"
       # 未发布或需要固定索引时，可指向真实 Release 的 index.json；不能写伪造包链接。
-      # LXSC_PLUGIN_INDEX: ${LXSC_PLUGIN_INDEX:-https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json}
+      # LXSC_PLUGIN_INDEX: ${LXSC_PLUGIN_INDEX:-https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json}
     stop_grace_period: 20s

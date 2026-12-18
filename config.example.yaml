@@ -10,7 +10,7 @@ trust_proxy: false          # LXSC_TRUST_PROXY；true/false 或环境中的 1/0�
 trusted_proxies: []         # LXSC_TRUSTED_PROXIES；环境变量用逗号分隔 CIDR，启用 trust_proxy 时不可为空
 # 例如 ["127.0.0.1/32", "::1/128"]；Docker 反代请填写实际代理地址/网段，不能盲信所有来源。
 log_level: "info"           # LXSC_LOG_LEVEL；error / warn / info / debug
-plugin_index: "https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json" # LXSC_PLUGIN_INDEX
+plugin_index: "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json" # LXSC_PLUGIN_INDEX
 # 正式发布前官方索引仅列插件说明，versions: []；发布后由 Release 工作流填充真实包与摘要。
 # 也可改为某次 Release 的 .../releases/download/v0.1.0/index.json 固定版本。
 # 音质、播放交付、搜索平台及 network* 是 /web 里的运行时设置，不是本文件的键。

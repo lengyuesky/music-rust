@@ -1,0 +1,208 @@
+name: 双架构容器镜像构建
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'plugins/index.json'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      extra_tag:
+        description: 可选附加镜像标签（例如 edge 或 test，留空仅打默认标签）
+        required: false
+        type: string
+        default: ''
+      update_latest:
+        description: 在 main 分支运行时是否更新 latest 标签
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LXSC_DX_SLOT: p1
+
+jobs:
+  build:
+    name: 原生构建与解码复验（${{ matrix.arch }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 检出源码，不保留写入凭据
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 计算镜像地址并校验输入参数
+        id: meta
+        shell: bash
+        env:
+          EXTRA_TAG: ${{ inputs.extra_tag || '' }}
+        run: |
+          if [[ -n "$EXTRA_TAG" && ! "$EXTRA_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            printf '非法附加标签：%s\n' "$EXTRA_TAG" >&2
+            exit 1
+          fi
+          printf 'image=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          printf 'short_sha=%s\n' "$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          printf 'created=%s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_OUTPUT"
+      - name: 配置原生 Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: 登录 GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 从 Dockerfile 构建并按 digest 推送当前架构镜像
+        id: image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          target: final
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.version=sha-${{ steps.meta.outputs.short_sha }}
+          cache-from: type=gha,scope=lxsc-docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=lxsc-docker-${{ matrix.arch }}
+      - name: 复验已推送目标架构镜像的 MP3、FLAC 与许可记录
+        env:
+          IMAGE_REF: ${{ steps.meta.outputs.image }}@${{ steps.image.outputs.digest }}
+        run: scripts/check-image-audio.sh "$IMAGE_REF"
+      - name: 保存通过验证的架构 digest
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p .ci/digests
+          printf '%s\n' "$IMAGE_DIGEST" > ".ci/digests/$TARGET_ARCH.txt"
+      - name: 上传架构独立 digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-digest-${{ matrix.arch }}
+          path: .ci/digests/${{ matrix.arch }}.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: 合并双架构镜像清单并发布标签
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      EXTRA_TAG: ${{ inputs.extra_tag || '' }}
+      UPDATE_LATEST: ${{ github.event_name == 'push' && 'true' || inputs.update_latest }}
+    steps:
+      - name: 下载两份已验证 digest
+        uses: actions/download-artifact@v4
+        with:
+          pattern: docker-digest-*
+          merge-multiple: true
+          path: .ci/digests
+      - name: 配置 Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: 登录 GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 合并 linux/amd64 与 linux/arm64 清单并校验
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          amd64=$(tr -d '\r\n' < .ci/digests/amd64.txt)
+          arm64=$(tr -d '\r\n' < .ci/digests/arm64.txt)
+          [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          tag_names=("sha-$SHORT_SHA")
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            tag_names+=("main")
+            if [[ "$UPDATE_LATEST" == "true" ]]; then
+              tag_names+=("latest")
+            fi
+          else
+            branch_tag=$(printf '%s' "$GITHUB_REF_NAME" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^[^A-Za-z0-9_]+//; s/-+$//')
+            if [[ -n "$branch_tag" ]]; then
+              tag_names+=("${branch_tag:0:128}")
+            fi
+          fi
+
+          if [[ -n "$EXTRA_TAG" ]]; then
+            if [[ ! "$EXTRA_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              printf '非法附加标签：%s\n' "$EXTRA_TAG" >&2
+              exit 1
+            fi
+            tag_names+=("$EXTRA_TAG")
+          fi
+
+          # 去重并生成 -t 参数
+          tags=()
+          published_tags=()
+          for t in "${tag_names[@]}"; do
+            seen=false
+            if (( ${#published_tags[@]} > 0 )); then
+              for existing in "${published_tags[@]}"; do
+                if [[ "$existing" == "$t" ]]; then
+                  seen=true
+                  break
+                fi
+              done
+            fi
+            if [[ "$seen" == false ]]; then
+              published_tags+=("$t")
+              tags+=(-t "$IMAGE_NAME:$t")
+            fi
+          done
+
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tags[@]}" \
+            "$IMAGE_NAME@$amd64" \
+            "$IMAGE_NAME@$arm64"
+
+          docker buildx imagetools inspect "$IMAGE_NAME:sha-$SHORT_SHA" --raw | \
+            jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort == ["amd64", "arm64"]'
+
+          {
+            printf '### 双架构容器镜像已发布\n\n'
+            printf -- '- **镜像仓库**：`%s`\n' "$IMAGE_NAME"
+            printf -- '- **架构**：`linux/amd64` (`%s`)、`linux/arm64` (`%s`)\n' "$amd64" "$arm64"
+            printf -- '- **已发布标签**：\n'
+            for t in "${published_tags[@]}"; do
+              printf '  - `%s:%s`\n' "$IMAGE_NAME" "$t"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

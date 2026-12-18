@@ -7,7 +7,7 @@ use url::Url;
 
 const DEFAULT_DATA_DIR: &str = "./data";
 const DEFAULT_PLUGIN_INDEX: &str =
-    "https://raw.githubusercontent.com/lengyuesky/lxsc/main/plugins/index.json";
+    "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json";
 
 // 不派生 Debug，以免启动配置中的凭据被写入日志。
 #[derive(Clone)]
