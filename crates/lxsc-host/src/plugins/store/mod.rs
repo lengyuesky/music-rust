@@ -211,7 +211,11 @@ impl PluginStore {
         Ok(index::view(index, url, &self.0.db.plugins().await?))
     }
 
-    async fn read_index(&self, url: Option<&str>, mirror: bool) -> StoreResult<(PluginIndex, String)> {
+    async fn read_index(
+        &self,
+        url: Option<&str>,
+        mirror: bool,
+    ) -> StoreResult<(PluginIndex, String)> {
         self.ensure_open()?;
         let original = index::url(url.unwrap_or(&self.0.default_index))?;
         let origin = original.to_string();
@@ -253,7 +257,11 @@ impl PluginStore {
             })
             .ok_or(StoreError::Invalid("索引中不存在所选的协议兼容版本".into()))?;
         let downloaded = self
-            .download(&version.url, Some((&version.sha256, version.size)), request.mirror)
+            .download(
+                &version.url,
+                Some((&version.sha256, version.size)),
+                request.mirror,
+            )
             .await?;
         let package = self.unpack(downloaded).await?;
         verify_identity(&package.manifest, &plugin.id, plugin.kind, &version.version)?;

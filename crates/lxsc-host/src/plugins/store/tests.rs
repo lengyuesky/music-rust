@@ -374,7 +374,11 @@ async fn 索引下载强制哈希校验且不匹配不留文件() -> Result<()> 
     let hash = hex::encode(Sha256::digest(&bytes)).to_uppercase();
     let file = state
         .plugin_store
-        .download(&format!("{base}/plugin"), Some((&hash, bytes.len() as u64)), false)
+        .download(
+            &format!("{base}/plugin"),
+            Some((&hash, bytes.len() as u64)),
+            false,
+        )
         .await?;
     assert_eq!(fs::read(file.path())?, bytes);
     drop(file);

@@ -168,10 +168,9 @@ mod tests {
 
     #[test]
     fn apply_mirror_rewrites_github_urls_only_when_enabled() {
-        let raw = url(
-            "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json",
-        )
-        .unwrap();
+        let raw =
+            url("https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json")
+                .unwrap();
         assert_eq!(
             apply_mirror(raw.clone(), false).unwrap().as_str(),
             "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
@@ -181,10 +180,9 @@ mod tests {
             "https://gh-proxy.org/https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
         );
 
-        let release = url(
-            "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz",
-        )
-        .unwrap();
+        let release =
+            url("https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz")
+                .unwrap();
         assert_eq!(
             apply_mirror(release, true).unwrap().as_str(),
             "https://gh-proxy.org/https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz"
