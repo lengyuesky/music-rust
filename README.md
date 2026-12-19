@@ -50,12 +50,12 @@ export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:latest
 # export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:sha-f2180df
 # export LXSC_IMAGE=ghcr.io/lengyuesky/music-rust:v0.1.0
 
-# main 索引更新 PR 尚未合并，或希望固定某次发布时，显式选择其真实索引资产。
+# 希望固定某次发布时，显式选择其真实索引资产。
 # 只有该 Release 已经发布且资产存在时才使用以下地址。
 # export LXSC_PLUGIN_INDEX=https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/index.json
 ```
 
-Compose 中可取消 `LXSC_PLUGIN_INDEX` 示例行的注释，或在 `data/config.yaml` 设置 `plugin_index`。宿主默认读取 `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json`。Release 根据真实双架构包计算 SHA-256 和 size，先公开 `index.json` 资产，再为稳定发布创建更新 `main/plugins/index.json` 的 PR；**PR 合并后默认市场才出现这些版本**。仓库须允许 Actions 创建 PR；若分支保护或仓库设置阻止自动 PR，维护者可手工合并已发布索引。预发布只提供 Release 索引，不进入稳定市场，也不更新镜像 `latest`。
+Compose 中可取消 `LXSC_PLUGIN_INDEX` 示例行的注释，或在 `data/config.yaml` 设置 `plugin_index`。宿主默认读取 `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json`。Release 根据真实双架构包计算 SHA-256 和 size，先公开 `index.json` 资产，再把稳定发布的版本直接合入 `main/plugins/index.json`（保留已有版本、拒绝替换已发布的同版本资产），**提交后默认市场即出现这些版本**。若日后为 `main` 开启分支保护，需放行 Actions，否则可手工合并已发布索引。预发布只提供 Release 索引，不进入稳定市场，也不更新镜像 `latest`。
 
 ### 本地源码构建与手工插件测试
 
@@ -202,7 +202,7 @@ LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
 - [容器镜像构建](.github/workflows/docker.yml)：`main` 分支推送（自动跳过纯文档与索引更新）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验后，合并发布为 `ghcr.io/lengyuesky/music-rust` 的双架构清单（`latest`、`main`、`sha-<短哈希>` 及可选自定义标签）。
 - [Release](.github/workflows/release.yml)：`v*` Tag 或手动指定已有 Tag；先强制 Tag 与 workspace / 五插件版本一致，再复用完整 CI。镜像 Tag 最长 128 字符，不支持 SemVer 的 `+` 构建元信息。在 `ubuntu-latest` 的 amd64 与 `ubuntu-24.04-arm` 的 arm64 原生 runner 上使用 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`，strip 并检查无解释器 / 动态库依赖。
 - 发布两个宿主二进制、五个双架构插件包、`SHA256SUMS`、`index.json` 及许可；`Dockerfile --target ci` 从 `.ci/bin/${TARGETARCH}/lxsc` 复用宿主，不重复编译。两个架构的镜像 digest 都经过 MP3 / FLAC 实际解码后才合并标签，不依赖 QEMU。
-- 已公开的版本不覆盖，只能续传草稿或发布新 Tag。稳定 Release 的默认索引通过独立 PR 更新，不绕过分支保护；需在仓库 Actions 设置中允许创建 PR。
+- 已公开的版本不覆盖，只能续传草稿或发布新 Tag。稳定 Release 发布后由 `github-actions[bot]` 直接把版本合入 `main/plugins/index.json`，不经 PR。
 
 复验最小运行镜像：`LXSC_DX_SLOT=p1 scripts/check-image-audio.sh <镜像>`。它只生成本地合成音频、使用自动删除的临时容器，不删除调用方镜像。开发时不要执行 Docker prune 或 `scripts/dx --clean`，不要删除其它工作树正在使用的共享镜像 / 卷；只精准回收自己创建的临时资源。
 

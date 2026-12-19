@@ -275,8 +275,8 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=true
           fi
 
-  index-pr:
-    name: 为宿主默认 main 索引提交发布更新 PR
+  index-main:
+    name: 将发布索引直接合入 main 默认索引
     needs: [prepare, publish]
     # 预发布索引作为 Release 资产使用，不自动进入稳定官方市场。
     if: needs.prepare.outputs.prerelease == 'false'
@@ -284,13 +284,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      pull-requests: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      INDEX_BRANCH: plugin-index/${{ needs.prepare.outputs.tag }}
     steps:
-      - name: 检出默认索引所在 main，不直接推默认分支
+      - name: 检出 main 获取索引合并工具，不保留写入凭据
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -305,21 +303,23 @@ jobs:
             printf 'ready=false\n' >> "$GITHUB_OUTPUT"
             printf '%s\n' '::warning::main 尚未合入 Rust 重写；请先使用本次 Release 的 index.json，合并重写后再更新默认索引。'
           fi
-      - name: 下载已公开的真实 Release 索引并准备独立分支
+      # 宿主默认读取 main/plugins/index.json；发布后直接提交 main，不经 PR。
+      # 用文件 sha 做乐观并发：期间 main 上的索引被改动时重新合并再提交。若日后为 main 开启分支保护，需放行 Actions。
+      - name: 下载已公开的真实 Release 索引，合并后直接提交 main
         if: steps.ready.outputs.ready == 'true'
         shell: bash
         run: |
           mkdir -p .ci/published
           gh release download "$RELEASE_TAG" --pattern index.json --dir .ci/published
-          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$INDEX_BRANCH" >/dev/null 2>&1; then
-            gh api "repos/$GITHUB_REPOSITORY/git/refs" -X POST -f "ref=refs/heads/$INDEX_BRANCH" -f "sha=$(git rev-parse HEAD)" >/dev/null
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=$INDEX_BRANCH" > .ci/index-file.json
-          scripts/dx node --input-type=module - "$RELEASE_TAG" "$INDEX_BRANCH" <<'NODE'
+          for attempt in 1 2 3; do
+            rm -f .ci/index-update.json
+            gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=main" > .ci/index-file.json
+            scripts/dx node --input-type=module - "$RELEASE_TAG" <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs'
           import { requireValue, validateIndex } from './scripts/plugin-tools.mjs'
           const file = JSON.parse(readFileSync('.ci/index-file.json', 'utf8'))
-          const current = validateIndex(JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')))
+          const original = Buffer.from(file.content, 'base64').toString('utf8')
+          const current = validateIndex(JSON.parse(original))
           const published = validateIndex(JSON.parse(readFileSync('.ci/published/index.json', 'utf8')))
           for (const next of published.plugins) {
             const previous = current.plugins.find(plugin => plugin.id === next.id)
@@ -333,15 +333,19 @@ jobs:
             previous.name = next.name; previous.description = next.description
           }
           validateIndex(current)
-          const content = Buffer.from(`${JSON.stringify(current, null, 2)}\n`).toString('base64')
-          writeFileSync('.ci/index-update.json', JSON.stringify({ message: `ci: 更新 ${process.argv[2]} 官方插件索引`, branch: process.argv[3], sha: file.sha, content }))
+          const serialized = `${JSON.stringify(current, null, 2)}\n`
+          // 重跑时索引已包含本次版本，不再产生空提交。
+          if (serialized !== original) writeFileSync('.ci/index-update.json', JSON.stringify({ message: `ci: 更新 ${process.argv[2]} 官方插件索引`, branch: 'main', sha: file.sha, content: Buffer.from(serialized).toString('base64') }))
           NODE
-          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json" -X PUT --input .ci/index-update.json >/dev/null
-      - name: 创建 main 索引更新 PR，保留分支保护与人工合并
-        if: steps.ready.outputs.ready == 'true'
-        shell: bash
-        run: |
-          if [[ "$(gh pr list --head "$INDEX_BRANCH" --base main --state open --json number --jq 'length')" == 0 ]]; then
-            gh pr create --head "$INDEX_BRANCH" --base main --title "ci: 更新 $RELEASE_TAG 官方插件索引" \
-              --body '本 PR 仅更新宿主默认地址读取的 plugins/index.json。版本条目来自已经公开的 GitHub Release，SHA-256 与 size 为实际双架构插件包的计算结果，保留已有版本且拒绝替换同版本资产。合并后首次启动插件市场即可使用这些版本；合并前可将 LXSC_PLUGIN_INDEX 指向该 Release 的 index.json。'
-          fi
+            if [[ ! -f .ci/index-update.json ]]; then
+              printf '%s\n' 'main 默认索引已包含本次发布的版本。' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json" -X PUT --input .ci/index-update.json > .ci/index-commit.json; then
+              printf '已将 %s 插件索引提交到 main：%s\n' "$RELEASE_TAG" "$(jq -r .commit.sha .ci/index-commit.json)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          printf '%s\n' '提交 main 默认索引失败；可手工把本次 Release 的 index.json 合入 plugins/index.json。' >&2
+          exit 1
