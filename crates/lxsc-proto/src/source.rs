@@ -14,6 +14,24 @@ use crate::{
 
 pub const MUSIC_URL_MAX_BYTES: usize = 2048;
 
+/// 规范 5.5：取链错误可在 `reason` 中附带的细分原因。宿主只保留这些机器类别，
+/// 用于诊断事件与测试提示；其它取值一律丢弃，不影响按 `code` 的调度处理。
+pub mod reason {
+    /// 上游域名解析到私网或保留地址，被出站安全策略拦截（常见于代理的 fake-ip）。
+    pub const PRIVATE_ADDRESS: &str = "private_address";
+    /// 上游服务明确表示暂停、熔断或暂时不可用。
+    pub const SERVICE_UNAVAILABLE: &str = "service_unavailable";
+    /// 上游账户调用额度已用尽。
+    pub const QUOTA_EXHAUSTED: &str = "quota_exhausted";
+
+    pub const ALL: [&str; 3] = [PRIVATE_ADDRESS, SERVICE_UNAVAILABLE, QUOTA_EXHAUSTED];
+
+    /// 返回白名单中的同一静态字符串，便于调用方不再持有插件提供的原值。
+    pub fn known(value: &str) -> Option<&'static str> {
+        ALL.into_iter().find(|known| *known == value)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadInstanceRequest {

@@ -136,6 +136,6 @@ normal 按“实例 × 平台 × 动作”记录最近 20 个、10 分钟内的�
 
 测试只使用指定实例，省略音质取宿主默认音质，仍执行降档、准入、30 秒预算和真实媒体解码。返回 `{"track":曲目对象,"media":媒体对象}`，不返回直链或交付票据；`media` 字段与 [取流 API](stream.md) 相同，delivery 为 proxy。
 
-常见错误为 400 `bad_request`、404 `not_found`、409 `conflict`、422 `load_failed`、502 `invalid_response/upstream`、504 `timeout`、503 `busy/unavailable`。测试播放使用独立错误映射：502 `unavailable`，reason 为 `no_source/exhausted/timeout/decoder_unavailable`；本机准入忙为 503 `busy` 并带 `Retry-After`。取链报 `instance_not_loaded` 时，宿主只重装并重试一次。
+常见错误为 400 `bad_request`、404 `not_found`、409 `conflict`、422 `load_failed`、502 `invalid_response/upstream`、504 `timeout`、503 `busy/unavailable`。测试播放使用独立错误映射：502 `unavailable`，reason 为 `no_source/exhausted/timeout/decoder_unavailable`；本机准入忙为 503 `busy` 并带 `Retry-After`。插件在取链错误中给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时，`message` 给出对应的具体提示（私网/fake-ip 拦截、上游暂停或熔断、额度用尽），对外 reason 不变。取链报 `instance_not_loaded` 时，宿主只重装并重试一次。
 
 music-url 若包含任意非空 secret 的明文（包括百分号或表单编码），宿主按 `invalid_response` 拒绝；normal 计强失败，不交付地址。歌词和封面由实际注入的 SourceMetadata 提供回落，缓存身份包含音源配置指纹。

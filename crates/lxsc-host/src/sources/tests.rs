@@ -2051,6 +2051,32 @@ async fn 通信静默与插件上游错误区分且降档统计保留原请求�
     sources.shutdown().await;
 }
 
+#[test]
+fn 插件细分原因只保留协议白名单() {
+    for (reason, kept) in [
+        (Some("private_address"), Some("private_address")),
+        (Some("service_unavailable"), Some("service_unavailable")),
+        (Some("quota_exhausted"), Some("quota_exhausted")),
+        (Some("Private_Address"), None),
+        (
+            Some("private-fixture-key https://audio.invalid/?apikey=x"),
+            None,
+        ),
+        (Some(""), None),
+        (None, None),
+    ] {
+        let mut error = PluginError::new(ErrorCode::Upstream, "不能导出的原文");
+        error.reason = reason.map(str::to_owned);
+        let error = SourceError::call(CallError::Remote {
+            status: http::StatusCode::BAD_GATEWAY,
+            error,
+        });
+        assert_eq!(error.0.code, ErrorCode::Upstream);
+        assert_eq!(error.0.message, "音源未能返回有效结果");
+        assert_eq!(error.0.reason.as_deref(), kept);
+    }
+}
+
 #[tokio::test]
 async fn 停用时坏内容仍需验证且无关慢装载不阻塞就绪音源() {
     let dir = tempfile::tempdir().unwrap();

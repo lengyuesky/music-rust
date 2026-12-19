@@ -15,7 +15,7 @@ use lxsc_proto::{
     ErrorCode, PluginError, Quality,
     source::{
         InstanceCapability, InstanceMeta, LoadInstanceRequest, LoadInstanceResponse,
-        MusicUrlRequest, MusicUrlResponse, SourceAction,
+        MusicUrlRequest, MusicUrlResponse, SourceAction, reason,
     },
     validate_track_key,
 };
@@ -29,6 +29,9 @@ const MAX_RESPONSE_BYTES: usize = 1 << 20;
 const AUTH_BLOCK: Duration = Duration::from_secs(10 * 60);
 const LIMIT_BLOCK: Duration = Duration::from_secs(5 * 60);
 const MAX_BLOCK: Duration = Duration::from_secs(60 * 60);
+/// ChKSz 每日额度按中国标准时间（UTC+8）零点结算。
+const QUOTA_RESET_OFFSET_SECS: u64 = 8 * 60 * 60;
+const DAY_SECS: u64 = 24 * 60 * 60;
 const NATIVE_QUALITIES: [Quality; 5] = [
     Quality::K128,
     Quality::K320,
@@ -155,6 +158,7 @@ pub struct ChkszClient {
 enum PauseReason {
     Auth,
     RateLimited,
+    Quota,
 }
 
 struct Pause {
@@ -164,16 +168,20 @@ struct Pause {
 
 impl Pause {
     fn error(&self, now: Instant) -> PluginError {
-        match self.reason {
-            PauseReason::Auth => fail(ErrorCode::Auth, "ChKSz API 密钥无效或已失效"),
+        let mut error = match self.reason {
+            PauseReason::Auth => return fail(ErrorCode::Auth, "ChKSz API 密钥无效或已失效"),
             PauseReason::RateLimited => {
-                let mut error = fail(ErrorCode::RateLimited, "ChKSz API 额度用尽或请求受限");
-                // 暂停期间报告剩余时长，不因重复取链把暂停窗口重新续期。
-                let remaining = self.until.saturating_duration_since(now);
-                error.retry_after_ms = Some(remaining.as_millis().max(1) as u64);
-                error
+                fail(ErrorCode::RateLimited, "ChKSz API 请求受限或调用过于频繁")
             }
-        }
+            PauseReason::Quota => with_reason(
+                fail(ErrorCode::RateLimited, "ChKSz API 免费与付费额度均已用尽"),
+                reason::QUOTA_EXHAUSTED,
+            ),
+        };
+        // 暂停期间报告剩余时长，不因重复取链把暂停窗口重新续期。
+        let remaining = self.until.saturating_duration_since(now);
+        error.retry_after_ms = Some(remaining.as_millis().max(1) as u64);
+        error
     }
 }
 
@@ -290,11 +298,18 @@ impl ChkszClient {
                 OutboundError::BodyTooLarge(_) => "body_too_large",
                 _ => "transport",
             };
-            let error = if matches!(error, OutboundError::BodyTooLarge(_)) {
-                invalid_response()
-            } else {
+            let error = match error {
+                OutboundError::BodyTooLarge(_) => invalid_response(),
+                // 常见于代理软件 fake-ip：域名被解析到 198.18.0.0/15 等保留地址。
+                OutboundError::PrivateAddress => with_reason(
+                    fail(
+                        ErrorCode::Upstream,
+                        "ChKSz API 域名解析到私网或保留地址，已被出站安全策略拦截",
+                    ),
+                    reason::PRIVATE_ADDRESS,
+                ),
                 // 不格式化底层错误：其正文、地址和代理凭据均不可信。
-                fail(ErrorCode::Upstream, "ChKSz API 暂不可用")
+                _ => fail(ErrorCode::Upstream, "ChKSz API 暂不可用"),
             };
             ResolveError::category(error, category)
         })?;
@@ -322,21 +337,30 @@ impl ChkszClient {
     }
 
     fn status_error(&self, status: i64, response: &OutboundResponse) -> PluginError {
+        let (_, wall) = (self.clock)();
+        let retry = retry_after(
+            response
+                .headers
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            wall,
+        );
         match status {
             401 => self.block(PauseReason::Auth, AUTH_BLOCK),
-            403 | 429 => {
-                let (_, wall) = (self.clock)();
-                let wait = retry_after(
-                    response
-                        .headers
-                        .get(header::RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok()),
-                    wall,
-                );
-                self.block(PauseReason::RateLimited, wait)
-            }
+            // 免费与付费额度均已用尽：暂停到北京时间次日零点额度重置，仍受一小时上限约束，
+            // 中途兑换付费额度后最多一小时即可自行恢复，期间每小时至多再探测一次。
+            402 => self.block(
+                PauseReason::Quota,
+                retry.unwrap_or_else(|| until_quota_reset(wall)),
+            ),
+            403 | 429 => self.block(PauseReason::RateLimited, retry.unwrap_or(LIMIT_BLOCK)),
             // Go 无法区分歌曲不存在、无版权与该档位不可用，只否定这次曲目+音质。
             400 | 404 => no_quality(),
+            // 管理员停用或某平台链路熔断；只影响该平台，不暂停整个实例。
+            503 => with_reason(
+                fail(ErrorCode::Upstream, "ChKSz API 服务暂停或正在熔断恢复"),
+                reason::SERVICE_UNAVAILABLE,
+            ),
             _ => fail(ErrorCode::Upstream, "ChKSz API 暂不可用"),
         }
     }
@@ -479,6 +503,7 @@ impl ResolveError {
 impl From<PluginError> for ResolveError {
     fn from(error: PluginError) -> Self {
         let category = match error.code {
+            _ if error.reason.as_deref() == Some(reason::QUOTA_EXHAUSTED) => "quota_exhausted",
             ErrorCode::Auth => "auth",
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::NoQuality => "empty_url",
@@ -559,22 +584,32 @@ fn size_quality(size: &str) -> Option<Quality> {
     }
 }
 
-fn retry_after(header: Option<&str>, now: SystemTime) -> Duration {
-    let Some(value) = header else {
-        return LIMIT_BLOCK;
-    };
+/// 缺失或无效（非正秒数、过去日期、无法解析）时返回 None，由调用方选择默认暂停时长。
+fn retry_after(header: Option<&str>, now: SystemTime) -> Option<Duration> {
+    let value = header?;
     if let Ok(seconds) = value.trim().parse::<i64>()
         && seconds > 0
     {
-        return Duration::from_secs((seconds as u64).min(MAX_BLOCK.as_secs()));
+        return Some(Duration::from_secs(
+            (seconds as u64).min(MAX_BLOCK.as_secs()),
+        ));
     }
     if let Ok(date) = httpdate::parse_http_date(value)
         && let Ok(wait) = date.duration_since(now)
         && !wait.is_zero()
     {
-        return wait.min(MAX_BLOCK);
+        return Some(wait.min(MAX_BLOCK));
     }
-    LIMIT_BLOCK
+    None
+}
+
+/// 距下一个北京时间零点的时长；墙上时钟早于纪元时按一整天处理，再由暂停上限截断。
+fn until_quota_reset(now: SystemTime) -> Duration {
+    let elapsed = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs());
+    let into_day = (elapsed + QUOTA_RESET_OFFSET_SECS) % DAY_SECS;
+    Duration::from_secs(DAY_SECS - into_day)
 }
 
 fn query_escape(value: &str) -> String {
@@ -599,6 +634,12 @@ fn valid_percent_escapes(address: &str) -> bool {
 
 fn fail(code: ErrorCode, message: &'static str) -> PluginError {
     PluginError::new(code, message)
+}
+
+/// 只附带协议白名单内的固定细分原因，供宿主诊断区分同一错误码下的不同故障。
+fn with_reason(mut error: PluginError, reason: &'static str) -> PluginError {
+    error.reason = Some(reason.into());
+    error
 }
 
 fn invalid_response() -> PluginError {

@@ -120,7 +120,11 @@ impl Playback {
             Some(&lane.track.platform),
             Some(quality),
             false,
-            result.as_ref().err().map(|e| e.0.code.as_str()),
+            // 白名单细分原因比错误码更具体（如私网拦截、上游熔断）；调度仍只按 code 处理。
+            result
+                .as_ref()
+                .err()
+                .map(|e| e.0.reason.as_deref().unwrap_or(e.0.code.as_str())),
             started.elapsed(),
         );
         let response = match result {

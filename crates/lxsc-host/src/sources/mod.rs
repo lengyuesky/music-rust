@@ -101,7 +101,12 @@ impl SourceError {
                     error.code = ErrorCode::Internal;
                 }
                 error.message = "音源未能返回有效结果".into();
-                error.reason = None;
+                // 细分原因只保留协议白名单内的机器类别，不回显插件提供的任意文本。
+                error.reason = error
+                    .reason
+                    .as_deref()
+                    .and_then(lxsc_proto::source::reason::known)
+                    .map(str::to_owned);
                 error
             }
             CallError::InvalidHandle | CallError::InvalidResponse(_) => {

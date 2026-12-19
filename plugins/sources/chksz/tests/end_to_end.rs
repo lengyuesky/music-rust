@@ -326,13 +326,15 @@ async fn 真实宿主握手装载取链并验证受限出站与实例生命周�
             );
         }
         // 默认禁止私网，确认 PluginHttp 未绕过宿主下发的限制。
-        remote(
+        let error = remote(
             source
                 .music_url("main", &request("wy", "1315196858"))
                 .await
                 .unwrap_err(),
             ErrorCode::Upstream,
         );
+        // 细分原因需穿过插件进程边界到达宿主，测试诊断才能提示 fake-ip 等私网解析。
+        assert_eq!(error.reason.as_deref(), Some("private_address"));
         assert_eq!(upstream.calls(), 0);
         host.supervisor()
             .set_network(NetworkConfig {

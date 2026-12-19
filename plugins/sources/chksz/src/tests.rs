@@ -1063,6 +1063,147 @@ async fn 限流等待头秒数日期无效值与一小时封顶均遵循旧版�
     }
 }
 
+#[test]
+fn 额度重置时刻按北京时间零点计算() {
+    // 2023-11-14T22:13:20Z = 北京时间 11-15 06:13:20，距零点 64000 秒。
+    let wall = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    assert_eq!(until_quota_reset(wall), Duration::from_secs(64_000));
+    // 北京时间 23:59:59 只剩 1 秒；恰好零点视为新一天开始，等满一天。
+    assert_eq!(
+        until_quota_reset(wall + Duration::from_secs(63_999)),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        until_quota_reset(wall + Duration::from_secs(64_000)),
+        Duration::from_secs(86_400)
+    );
+    assert_eq!(
+        until_quota_reset(UNIX_EPOCH - Duration::from_secs(1)),
+        Duration::from_secs(57_600)
+    );
+}
+
+#[tokio::test]
+async fn 额度用尽暂停到北京时间零点且受一小时上限() {
+    let upstream = Upstream::start().await;
+    let http = outbound();
+    // (提前推进的毫秒, 状态码, 正文, Retry-After, 期望暂停毫秒)
+    for (advance, status, body, retry, wait) in [
+        // 06:13:20 距零点远超一小时，按上限一小时后再试。
+        (
+            0,
+            402,
+            r#"{"code":402,"msg":"secret-key"}"#,
+            None,
+            3_600_000,
+        ),
+        // HTTP 200 的业务码 402 同样处理。
+        (0, 200, r#"{"code":"402"}"#, None, 3_600_000),
+        // 北京时间 23:50:00 只暂停到零点。
+        (63_400_000, 402, "{}", None, 600_000),
+        // 上游给出 Retry-After 时以它为准。
+        (0, 402, "{}", Some("30"), 30_000),
+    ] {
+        let clock = FakeClock::new();
+        clock.advance(advance);
+        let client = clock.client(&upstream, "secret-key");
+        let initial = upstream.calls();
+        upstream.respond(status, body, retry);
+        let first = request("wy", "123", Quality::K320);
+        let error = client
+            .resolve_inner(&first, |request| http.execute(request))
+            .await
+            .err()
+            .unwrap();
+        assert_error(&error.error, ErrorCode::RateLimited, "secret-key");
+        assert_eq!(error.error.reason.as_deref(), Some(reason::QUOTA_EXHAUSTED));
+        assert_eq!(error.error.retry_after_ms, Some(wait));
+        assert_eq!(
+            error.warning(&first),
+            format!(
+                "ChKSz 取链失败 platform=wy quality=320k {}",
+                if status == 402 {
+                    "http_status=402"
+                } else {
+                    "biz_code=402"
+                }
+            )
+        );
+        upstream.respond(
+            200,
+            r#"{"url":"https://audio.invalid/recovered.mp3"}"#,
+            None,
+        );
+        // 暂停期间所有平台都不出站，并持续报告额度用尽与剩余时长。
+        clock.advance(wait - 1);
+        let error = client
+            .resolve_inner(&request("tx", "456", Quality::Flac), |request| {
+                http.execute(request)
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.error.code, ErrorCode::RateLimited);
+        assert_eq!(error.error.reason.as_deref(), Some(reason::QUOTA_EXHAUSTED));
+        assert_eq!(error.error.retry_after_ms, Some(1));
+        assert!(
+            error
+                .warning(&request("tx", "456", Quality::Flac))
+                .ends_with(" quota_exhausted")
+        );
+        assert_eq!(upstream.calls(), initial + 1);
+        clock.advance(1);
+        assert!(
+            resolve(&client, &http, &request("tx", "456", Quality::Flac))
+                .await
+                .is_ok()
+        );
+        assert_eq!(upstream.calls(), initial + 2);
+    }
+}
+
+#[tokio::test]
+async fn 服务暂停或熔断标注细分原因且不暂停实例() {
+    let upstream = Upstream::start().await;
+    let http = outbound();
+    let client = ChkszClient::new(&upstream.base_url, "secret-key").unwrap();
+    for (status, body) in [
+        (
+            503,
+            r#"{"code":503,"msg":"上游连续失败，链路正在熔断恢复"}"#,
+        ),
+        (503, "不是 JSON"),
+        (200, r#"{"code":503}"#),
+    ] {
+        upstream.respond(status, body, None);
+        let error = resolve(&client, &http, &request("tx", "123", Quality::K320))
+            .await
+            .unwrap_err();
+        assert_error(&error, ErrorCode::Upstream, "secret-key");
+        assert_eq!(error.reason.as_deref(), Some(reason::SERVICE_UNAVAILABLE));
+        assert_eq!(error.retry_after_ms, None);
+        // 熔断常只影响单个平台，其它平台的下一次取链照常出站。
+        upstream.respond(
+            200,
+            r#"{"code":200,"data":{"url":"https://audio.invalid/wy.mp3"}}"#,
+            None,
+        );
+        assert!(
+            resolve(&client, &http, &request("wy", "123", Quality::K320))
+                .await
+                .is_ok()
+        );
+    }
+    assert_eq!(upstream.calls(), 6);
+    // 其它服务端故障保持原有的无细分原因上游错误。
+    upstream.respond(502, "{}", None);
+    let error = resolve(&client, &http, &request("tx", "123", Quality::K320))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Upstream);
+    assert_eq!(error.reason, None);
+}
+
 #[tokio::test]
 async fn 更换密钥立即恢复且实例暂停互不影响() {
     let upstream = Upstream::start().await;
@@ -1132,6 +1273,8 @@ async fn 开发库拒绝私网与网络故障不会泄露凭据() {
     .await
     .unwrap_err();
     assert_error(&error, ErrorCode::Upstream, "secret-key");
+    // 私网拦截单独标注白名单细分原因，宿主测试诊断据此提示 fake-ip 等 DNS 问题。
+    assert_eq!(error.reason.as_deref(), Some(reason::PRIVATE_ADDRESS));
     assert_eq!(upstream.calls(), 0);
     assert!(
         resolve(&client, &outbound(), &request("tx", "123", Quality::K320))
@@ -1146,6 +1289,7 @@ async fn 开发库拒绝私网与网络故障不会泄露凭据() {
         .await
         .unwrap_err();
     assert_error(&error, ErrorCode::Upstream, "secret-key");
+    assert_eq!(error.reason, None);
     let client = ChkszClient::new("不是有效基址", "secret-key").unwrap();
     let error = resolve(&client, &outbound(), &request("tx", "123", Quality::K320))
         .await

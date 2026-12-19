@@ -798,6 +798,18 @@ pub(super) fn test_failure_diagnostic(
                         ("音源取链超时，请检查网络或上游接口响应速度", "timeout")
                     }
                     "upstream" => ("音源上游接口暂不可用或网络请求失败", "upstream"),
+                    "private_address" => (
+                        "音源上游域名解析到了私网或保留地址，已被出站安全策略拦截（常见于代理软件的 fake-ip 模式）；请在设置中允许私网地址，或让该域名解析到真实公网地址",
+                        "private_address",
+                    ),
+                    "service_unavailable" => (
+                        "音源上游服务暂停或正在熔断恢复，请稍后重试",
+                        "service_unavailable",
+                    ),
+                    "quota_exhausted" => (
+                        "音源调用额度已用尽，请等待额度重置或补充额度",
+                        "quota_exhausted",
+                    ),
                     _ => (
                         "音源未能提供可播放地址，请检查实例与上游状态",
                         "music_url_failed",

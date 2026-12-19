@@ -90,4 +90,4 @@ normal 按实例的调度层级逐层请求（见 [音源 API](sources.md) 的�
 
 返回 `{"items":[事件对象]}`，与详情采用同一事务内的权限判断。
 
-事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、tier_advance、cross_search、cross_hedge、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。
+事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、tier_advance、cross_search、cross_hedge、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。

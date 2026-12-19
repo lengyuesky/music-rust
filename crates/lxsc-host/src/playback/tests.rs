@@ -347,6 +347,46 @@ async fn 测试取链按协议错误诊断且不泄露原始错误与保持_reas
 }
 
 #[tokio::test]
+async fn 测试取链按白名单细分原因给出具体诊断() {
+    for (code, plugin_reason, message) in [
+        (
+            ErrorCode::Upstream,
+            "private_address",
+            "音源上游域名解析到了私网或保留地址，已被出站安全策略拦截（常见于代理软件的 fake-ip 模式）；请在设置中允许私网地址，或让该域名解析到真实公网地址",
+        ),
+        (
+            ErrorCode::Upstream,
+            "service_unavailable",
+            "音源上游服务暂停或正在熔断恢复，请稍后重试",
+        ),
+        (
+            ErrorCode::RateLimited,
+            "quota_exhausted",
+            "音源调用额度已用尽，请等待额度重置或补充额度",
+        ),
+    ] {
+        let fixture = make_fixture(&[("normal", SourceRole::Normal)]).await;
+        let state = &fixture.state;
+        let id = test_instance_id(state);
+        let mut plan = Plan::error(code);
+        plan.result.as_mut().err().unwrap().0.reason = Some(plugin_reason.into());
+        fixture.mock.plan("normal", "a", Quality::K320, plan);
+        let logs = DownloadLogs::default();
+        let error = state
+            .playback
+            .test_source(1, &id, "tr-wy-a", Some(Quality::K320))
+            .with_subscriber(logs.dispatch())
+            .await
+            .err()
+            .unwrap();
+        // 对外 reason 仍是测试接口自己的稳定类别；细分原因只体现在提示与日志 detail。
+        assert_source_test_failure(&error, &logs, &id, message, "exhausted", plugin_reason);
+        state.playback.shutdown().await;
+        state.sources.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn 测试取链媒体失败区分非音频解码失败上游状态私网和超时() {
     for (mode, classification, reason, detail) in [
         (
