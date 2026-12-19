@@ -1,7 +1,7 @@
 {
   "id": "musicsdk",
   "name": "洛雪五平台元数据",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "platform",
   "protocol": 1,
   "description": "隔离运行洛雪 musicSdk，提供网易云、QQ 音乐、酷我、酷狗和咪咕元数据",

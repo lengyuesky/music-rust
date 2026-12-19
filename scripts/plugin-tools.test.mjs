@@ -33,7 +33,7 @@ function fixture(t) {
   const arm64 = join(directory, 'arm64=binary')
   writeFileSync(amd64, '#!/bin/sh\nprintf amd64\n')
   writeFileSync(arm64, '#!/bin/sh\nprintf arm64\n')
-  return { directory, plugin, manifest, amd64, arm64, output: join(directory, 'lx-0.1.0.tar.gz') }
+  return { directory, plugin, manifest, amd64, arm64, output: join(directory, `lx-${manifest.version}.tar.gz`) }
 }
 function invoke(args) {
   return spawnSync(join(root, 'scripts/package-plugin'), args, { encoding: 'utf8' })
@@ -112,13 +112,14 @@ test('资源链接不能进入官方包', t => {
 test('索引生成从真实双架构包计算哈希、size，并能 --check', t => {
   const f = fixture(t)
   dual(f)
-  const index = generateIndex([f.plugin], f.directory, 'https://example.test/releases/download/v0.1.0')
+  const releaseVersion = f.manifest.version
+  const index = generateIndex([f.plugin], f.directory, `https://example.test/releases/download/v${releaseVersion}`)
   const version = index.plugins[0].versions[0]
-  assert.equal(version.url, 'https://example.test/releases/download/v0.1.0/lx-0.1.0.tar.gz')
+  assert.equal(version.url, `https://example.test/releases/download/v${releaseVersion}/lx-${releaseVersion}.tar.gz`)
   assert.equal(version.sha256, sha256(readFileSync(f.output)))
   assert.equal(version.size, readFileSync(f.output).length)
   const path = join(f.directory, 'index.json')
-  main(['--packages', f.directory, '--base-url', 'https://example.test/releases/download/v0.1.0', '--output', path, f.plugin])
+  main(['--packages', f.directory, '--base-url', `https://example.test/releases/download/v${releaseVersion}`, '--output', path, f.plugin])
   main(['--check', path, f.plugin])
   for (const patch of [{ sha256: 'abc' }, { size: -1 }, { url: 'file:///tmp/plugin' }]) {
     const bad = structuredClone(index)
@@ -185,7 +186,7 @@ test('真实宿主 store/index 接受初始空版本和生成索引，包预检�
   for (const plugin of empty.plugins) { assert.deepEqual(plugin.versions, []); assert.equal(plugin.latestCompatibleVersion, null) }
   served = generateIndex([f.plugin], f.directory, indexUrl)
   response = await index(); assert.equal(response.status, 200)
-  assert.equal((await response.json()).plugins[0].latestCompatibleVersion, '0.1.0')
+  assert.equal((await response.json()).plugins[0].latestCompatibleVersion, f.manifest.version)
   const preview = await fetch(`${origin}/web/api/plugins/install/upload/preview`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/gzip' }, body: readFileSync(f.output) })
   assert.equal(preview.status, 200, await preview.clone().text())
   const token = (await preview.json()).confirmToken

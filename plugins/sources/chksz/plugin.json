@@ -1,7 +1,7 @@
 {
   "id": "chksz",
   "name": "ChKSz 音源",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "source",
   "protocol": 1,
   "description": "全部普通音源失败后，通过 ChKSz API 为网易云、QQ 音乐和酷狗取播放地址",

@@ -247,7 +247,7 @@ jobs:
             test "$(tr -d '\r\n' < .ci/is-draft)" = true || { printf '%s\n' '该版本已经发布，禁止覆盖；请使用新的版本 Tag。' >&2; exit 1; }
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "lxsc $RELEASE_TAG" \
-              --notes '纯 Rust 宿主与五个独立原生插件。宿主二进制分别提供 linux-amd64 / linux-arm64；每个插件包同时包含两种架构。index.json 的下载地址、SHA-256 和 size 来自本次真实产物。镜像不预装插件，首次启动请设置至少 12 字符的 LXSC_ADMIN_PASSWORD 并访问 /web/。'
+              --notes '纯 Rust 宿主与六个独立原生插件。宿主二进制分别提供 linux-amd64 / linux-arm64；每个插件包同时包含两种架构。index.json 的下载地址、SHA-256 和 size 来自本次真实产物。镜像不预装插件，首次启动请设置至少 12 字符的 LXSC_ADMIN_PASSWORD 并访问 /web/。'
           fi
           gh release upload "$RELEASE_TAG" .ci/release/* --clobber
       - name: 配置 Buildx 合并原生镜像，不运行 QEMU

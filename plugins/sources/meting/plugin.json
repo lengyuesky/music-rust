@@ -1,7 +1,7 @@
 {
   "id": "meting",
   "name": "Meting 音源",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "source",
   "protocol": 1,
   "description": "通过可配置的 Meting API 为网易云、QQ 音乐、酷狗和酷我提供播放、歌词与封面地址",

@@ -1,7 +1,7 @@
 {
   "id": "fnmusic",
   "name": "飞牛音乐",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "service",
   "protocol": 1,
   "description": "将飞牛音乐客户端协议适配到宿主曲库、用户和媒体交付能力",

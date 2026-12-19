@@ -1,7 +1,7 @@
 {
   "id": "subsonic",
   "name": "Subsonic / OpenSubsonic",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "service",
   "protocol": 1,
   "description": "将 Subsonic 与 OpenSubsonic 客户端请求转换为宿主能力调用",

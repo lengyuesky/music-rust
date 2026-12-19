@@ -278,4 +278,4 @@ LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
 
 旧三/四参数打包入口兼容测试夹具，新模式用 `scripts/package-plugin <插件目录> <输出.tar.gz> --bin linux-amd64=<文件> --bin linux-arm64=<文件>`。工具按清单真实入口打确定性归档，官方索引从包内清单与真实压缩字节生成，单个版本一个双架构包。工具回归可设置 `LXSC_HOST_BINARY=/cache/target/debug/lxsc`，额外启动真宿主验证初始/已发布索引和上传预检；完整用法见根 README。
 
-中央模块、共享状态、迁移、Cargo 清单与跨插件契约仍需协调；不能改规范掩盖实现差异。生产 Release 必须等五份正式清单及二进制都在目标提交中，缺失清单应明确失败，不能因并行插件尚未交付而悄悄漏发。
+中央模块、共享状态、迁移、Cargo 清单与跨插件契约仍需协调；不能改规范掩盖实现差异。生产 Release 必须等六份正式清单及二进制都在目标提交中，缺失清单应明确失败，不能因并行插件尚未交付而悄悄漏发。
