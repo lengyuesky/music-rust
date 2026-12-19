@@ -104,6 +104,8 @@ jobs:
       - name: 编译宿主和全部五插件，strip 并验证无动态链接
         shell: bash
         run: |
+          # dx 容器以 root 写入；先由 runner 创建 .ci，后续步骤才能在其中建 digests 目录。
+          mkdir -p .ci/bin
           scripts/dx sh -eu -c '
             target=$1
             arch=$2
