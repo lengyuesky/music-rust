@@ -1,0 +1,224 @@
+name: 插件包构建与索引更新
+
+# 插件包不进 Release：随源码存放在 plugins/<类型>/<id>/dist/，每个插件只保留最新一个双架构包，
+# plugins/index.json 指向仓库原始文件。只有 plugin.json（版本、说明、字段等）与 dist 包内清单
+# 不一致的插件才会重新编译；改插件代码后请提升版本号。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/*/*/plugin.json'
+      - 'Cargo.toml'
+      - 'scripts/package-plugin'
+      - 'scripts/plugin-tools.mjs'
+      - 'scripts/generate-plugin-index.mjs'
+      - '.github/workflows/plugins.yml'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 版本未变也重新打包全部插件（会替换同版本包，已安装的宿主不会视为更新）
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 串行执行，且每次都基于最新 main 判断，避免两次自动提交互相覆盖 dist 与索引。
+concurrency:
+  group: plugin-packages
+  cancel-in-progress: false
+
+env:
+  LXSC_DX_SLOT: p1
+
+jobs:
+  plan:
+    name: 找出清单与 dist 包不一致的插件
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      plugins: ${{ steps.plan.outputs.plugins }}
+    steps:
+      - name: 检出最新 main，不保留写入凭据
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 对比 plugin.json、Cargo 版本与 dist 包内清单
+        id: plan
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+        run: |
+          args=(--stale)
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          # 只读判断，仅用 Node 标准库；runner 自带 Node 即可，不必构建 dx 镜像。
+          # 不在这里跑 --check：dist 被手工删改时，正好由本工作流重新打包并重写索引。
+          plugins=$(node scripts/generate-plugin-index.mjs "${args[@]}" | tr '\n' ' ' | sed 's/ *$//')
+          printf 'sha=%s\nplugins=%s\n' "$(git rev-parse HEAD)" "$plugins" >> "$GITHUB_OUTPUT"
+          if [[ -z "$plugins" ]]; then
+            printf '%s\n' '全部插件的 dist 包与源码清单一致，无需重新打包。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '待打包：`%s`\n' "$plugins" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    name: 原生 musl 编译插件（${{ matrix.arch }}）
+    needs: plan
+    if: needs.plan.outputs.plugins != ''
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PLUGINS: ${{ needs.plan.outputs.plugins }}
+      RUST_TARGET: ${{ matrix.target }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: 检出 plan 判定时的提交
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      # rust:1.100.0-alpine3.24 原生 musl；与 Release 相同，不使用 QEMU 交叉编译。
+      - name: 编译待打包插件，strip 并验证无动态链接
+        shell: bash
+        run: |
+          scripts/dx sh -eu -c '
+            target=$1
+            arch=$2
+            shift 2
+            rustc -vV | grep -Fx "host: $target"
+            export RUSTFLAGS="-C target-feature=+crt-static"
+            selection=
+            for directory in "$@"; do
+              id=${directory##*/}
+              selection="$selection -p lxsc-plugin-$id --bin lxsc-plugin-$id"
+            done
+            # 插件 id 已由清单校验限定为小写字母、数字和连字符，可安全按空白拆分。
+            cargo build --locked --release --target "$target" $selection
+            mkdir -p ".ci/bin/$arch"
+            for directory in "$@"; do
+              name=lxsc-plugin-${directory##*/}
+              binary=".ci/bin/$arch/$name"
+              cp "/cache/target/$target/release/$name" "$binary"
+              strip "$binary"
+              file "$binary"
+              readelf -l "$binary" > /tmp/lxsc-program-headers
+              readelf -d "$binary" > /tmp/lxsc-dynamic-section
+              if grep -q INTERP /tmp/lxsc-program-headers || grep -q NEEDED /tmp/lxsc-dynamic-section; then
+                printf "%s\n" "插件二进制必须静态链接：$name" >&2
+                exit 1
+              fi
+            done
+          ' build-plugins "$RUST_TARGET" "$TARGET_ARCH" $PLUGINS
+      - name: 保存当前架构插件二进制
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-binaries-${{ matrix.arch }}
+          path: .ci/bin/${{ matrix.arch }}/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: 替换 dist 插件包、重写索引并提交 main
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      PLUGINS: ${{ needs.plan.outputs.plugins }}
+      SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - name: 检出 plan 判定时的提交，不保留写入凭据
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: 汇总 amd64 插件二进制
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-binaries-amd64
+          path: .ci/bin/amd64
+      - name: 汇总 arm64 插件二进制
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-binaries-arm64
+          path: .ci/bin/arm64
+      - name: 每个插件只保留一个最新双架构包，并按包字节重写索引
+        shell: bash
+        run: |
+          scripts/dx sh -eu -c '
+            base=$1
+            shift
+            for directory in "$@"; do
+              id=${directory##*/}
+              version=$(node -p "JSON.parse(require(\"node:fs\").readFileSync(process.argv[1], \"utf8\")).version" "$directory/plugin.json")
+              rm -rf "$directory/dist"
+              mkdir -p "$directory/dist"
+              scripts/package-plugin "$directory" "$directory/dist/$id-$version.tar.gz" \
+                --bin "linux-amd64=.ci/bin/amd64/lxsc-plugin-$id" \
+                --bin "linux-arm64=.ci/bin/arm64/lxsc-plugin-$id"
+            done
+            node scripts/generate-plugin-index.mjs --base-url "$base"
+            node scripts/generate-plugin-index.mjs --check
+          ' package-plugins "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main" $PLUGINS
+          # GitHub 拒收超过 100 MiB 的单个文件，提前给出明确错误。
+          oversized=$(find plugins -path '*/dist/*.tar.gz' -size +95M -print)
+          if [[ -n "$oversized" ]]; then
+            printf '插件包超过 95 MiB，无法直接提交到仓库：\n%s\n' "$oversized" >&2
+            exit 1
+          fi
+          {
+            printf '### 插件包\n\n| 插件 | 大小 | SHA-256 |\n| --- | --- | --- |\n'
+            for file in plugins/*/*/dist/*.tar.gz; do
+              printf '| `%s` | %s | `%s` |\n' "${file##*/}" "$(du -h "$file" | cut -f1)" "$(sha256sum "$file" | cut -d" " -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 提交到最新 main（只改 dist 与索引）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898283+github-actions[bot]@users.noreply.github.com'
+          git add -A plugins/index.json plugins/*/*/dist
+          if git diff --cached --quiet; then
+            printf '%s\n' '插件包与索引没有变化。'
+            exit 0
+          fi
+          parts=()
+          for directory in $PLUGINS; do
+            parts+=("${directory##*/} $(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version' "$directory/plugin.json")")
+          done
+          summary=$(IFS=,; printf '%s' "${parts[*]}" | sed 's/,/、/g')
+          git commit -q -m "ci: 更新插件包 $summary"
+          commit=$(git rev-parse HEAD)
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # 构建期间 main 可能前进：把本次提交摘到最新 main 上，重新校验后推送；dist 冲突时直接失败。
+          for attempt in 1 2 3; do
+            git fetch -q --no-tags --depth=1 "$remote" main
+            git checkout -q --detach FETCH_HEAD
+            git cherry-pick "$commit"
+            node scripts/generate-plugin-index.mjs --check
+            if git push -q "$remote" HEAD:refs/heads/main; then
+              printf '已推送 %s\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          printf '%s\n' '推送 main 失败' >&2
+          exit 1

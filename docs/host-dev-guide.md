@@ -120,14 +120,15 @@ crates/lxsc-outbound/
   src/tests.rs              本地 DNS/连接/代理/响应体回归
 crates/lxsc-jsrt/            只由需要 JS 的插件依赖，宿主不包含 JS 引擎
 plugins/{sources,platforms,services}/<id>/  独立原生插件与各自清单
-plugins/index.json          index: 1；发布前五项 versions: []
+plugins/*/*/dist/           各插件唯一的最新双架构包，由 plugins.yml 工作流维护
+plugins/index.json          index: 1；只列 dist/ 里的包，未打包的插件 versions: []
 web/                        SPA 源码与 rebuild，依赖放容器缓存，不生成源码 node_modules
 tests/fixtures/tests/
   end_to_end.rs / h1_end_to_end.rs / h2_plugins_e2e.rs
   catalog.rs / cover_end_to_end.rs / h1_h3_h7_integration.rs
   h4_playback_e2e.rs / h5_library_stats_e2e.rs
 scripts/                    dx、单/双架构打包、真实包索引、最小 FFmpeg 与镜像解码验证
-Dockerfile / docker-compose.yml / .github/workflows/  生产构建与 CI/Release
+Dockerfile / docker-compose.yml / .github/workflows/  生产构建、CI、插件包与 Release
 ```
 
 宿主与 SDK 共用 `lxsc-outbound` 的目标检查与传输，不各自维护公网名单。插件控制面继续用 `plugins/client.rs` 的 Unix HTTP，不能混用外网出口。数据库查询写在 `db/<领域>.rs` 的 `impl Db` 中；子路由返回 `Router<AppState>`，Web 登记相对路径，由 `web/mod.rs` 挂到 `/web/api`，最终 TCP/Unix 入口才绑定同一状态。
