@@ -1088,6 +1088,49 @@ async fn descriptor(directory: &Path, kind: PluginKind, run_dir: &Path) -> Resul
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn 管理员api保留前缀拒绝根挂载及祖先而不误伤相邻路径() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let state = crate::AppState::for_test(directory.path()).await;
+        for root in ["/api/admin", "/api/admin/diagnostics", "/api"] {
+            let manifest: Manifest = serde_json::from_value(serde_json::json!({
+                "id": "operator", "name": "运维边界测试", "kind": "service", "version": "1.0.0", "protocol": 1,
+                "description": "保留前缀测试", "entry": {"linux-amd64": "bin/plugin"},
+                "service": {"segment": "operator", "rootPaths": [root], "label": "测试"}
+            })).unwrap();
+            let mut record = PluginRecord {
+                id: "operator".into(),
+                kind: PluginKind::Service,
+                version: "1.0.0".into(),
+                enabled: true,
+                origin: "local".into(),
+                origin_url: None,
+                segment: Some("operator".into()),
+                root_mount: true,
+                settings: Settings::new(),
+                installed_at: 1,
+                updated_at: 1,
+            };
+            let error = state
+                .supervisor
+                .check_conflicts(&record, &manifest)
+                .unwrap_err();
+            assert!(error.to_string().contains("/api/admin"), "{root}: {error}");
+            record.root_mount = false;
+            assert!(state.supervisor.check_conflicts(&record, &manifest).is_ok());
+            record.segment = Some("api".into());
+            assert!(
+                state
+                    .supervisor
+                    .check_conflicts(&record, &manifest)
+                    .is_err()
+            );
+        }
+        assert!(RESERVED_PREFIXES.contains(&"/api/admin"));
+        assert!(!overlap("/api/administer", "/api/admin"));
+        assert!(!overlap("/api/public", "/api/admin"));
+    }
+
     #[test]
     fn 路径冲突按整段判断() {
         assert!(overlap("/rest", "/rest/music"));

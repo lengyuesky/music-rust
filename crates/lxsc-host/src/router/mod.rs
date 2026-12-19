@@ -45,7 +45,7 @@ use crate::{
     web,
 };
 
-pub(crate) const RESERVED_PREFIXES: &[&str] = &["/web", "/healthz"];
+pub(crate) const RESERVED_PREFIXES: &[&str] = &["/web", "/healthz", "/api/admin"];
 
 // 总量只限制客户端上传；服务插件的普通响应允许持续流式输出。
 // 空闲计时只在等待正文数据或套接字可写时启动，不限制传输的总时长。

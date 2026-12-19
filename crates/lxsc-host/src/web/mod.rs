@@ -11,10 +11,10 @@ mod catalog;
 mod cover;
 #[cfg(test)]
 mod h1_tests;
-mod library;
-mod plugins;
-mod settings;
-mod sources;
+pub(crate) mod library;
+pub(crate) mod plugins;
+pub(crate) mod settings;
+pub(crate) mod sources;
 mod stats;
 mod stream;
 mod users;

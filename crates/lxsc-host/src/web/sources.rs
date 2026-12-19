@@ -39,7 +39,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/sources/instances/{id}/reset-schedule", post(reset))
 }
 
-struct SourceId(String);
+pub(crate) struct SourceId(pub(crate) String);
 impl FromRequestParts<AppState> for SourceId {
     type Rejection = WebError;
     async fn from_request_parts(

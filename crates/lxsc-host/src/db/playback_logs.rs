@@ -47,6 +47,15 @@ pub(crate) struct PlaybackEvent {
     pub elapsed_ms: Option<i64>,
 }
 
+/// 可选的全站诊断筛选；Web 原有用户归属查询仍使用相同的只读事务。
+#[derive(Default)]
+pub(crate) struct PlaybackLogFilter {
+    pub outcome: Option<String>,
+    pub track_id: Option<String>,
+    pub instance_id: Option<String>,
+    pub only_failed: bool,
+}
+
 const LOG_COLUMNS: &str = "id,user_id,plugin_id,client,playback_key,track_id,resolved_track_id,instance_id,instance_name,requested_quality,quality,delivery,outcome,status,cached,started_at,updated_at";
 fn log_row(row: &Row<'_>) -> rusqlite::Result<PlaybackLog> {
     Ok(PlaybackLog {
@@ -132,12 +141,40 @@ impl Db {
         offset: i64,
         now: i64,
     ) -> Result<(Vec<PlaybackLog>, u64)> {
+        self.playback_logs_filtered(user, limit, offset, now, PlaybackLogFilter::default())
+            .await
+    }
+
+    pub(crate) async fn playback_logs_filtered(
+        &self,
+        user: Option<i64>,
+        limit: u32,
+        offset: i64,
+        now: i64,
+        filter: PlaybackLogFilter,
+    ) -> Result<(Vec<PlaybackLog>, u64)> {
         self.main_read_tx(move |tx| {
             let cutoff = now.saturating_sub(LOG_RETENTION_MS);
-            let total = tx.query_row("SELECT count(*) FROM playback_logs WHERE (?1 IS NULL OR user_id=?1) AND started_at>=?2",params![user,cutoff],|row|row.get::<_,i64>(0))?;
-            let mut statement = tx.prepare(&format!("SELECT {LOG_COLUMNS} FROM playback_logs WHERE (?1 IS NULL OR user_id=?1) AND started_at>=?2 ORDER BY started_at DESC,id DESC LIMIT ?3 OFFSET ?4"))?;
-            let items = statement.query_map(params![user,cutoff,limit,offset],log_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok((items,u64::try_from(total)?))
+            // 筛选参数全部绑定，不拼接外来 SQL；数量与列表来自同一事务。
+            let predicate = "(?1 IS NULL OR user_id=?1) AND started_at>=?2
+                AND (?3 IS NULL OR outcome=?3)
+                AND (?4 IS NULL OR track_id=?4 OR resolved_track_id=?4)
+                AND (?5 IS NULL OR instance_id=?5 OR EXISTS (
+                    SELECT 1 FROM playback_events e WHERE e.log_id=playback_logs.id AND e.instance_id=?5))
+                AND (NOT ?6 OR outcome IN ('failed','interrupted'))";
+            let total = tx.query_row(
+                &format!("SELECT count(*) FROM playback_logs WHERE {predicate}"),
+                params![user, cutoff, filter.outcome, filter.track_id, filter.instance_id, filter.only_failed],
+                |row| row.get::<_, i64>(0),
+            )?;
+            let mut statement = tx.prepare(&format!(
+                "SELECT {LOG_COLUMNS} FROM playback_logs WHERE {predicate} ORDER BY started_at DESC,id DESC LIMIT ?7 OFFSET ?8"
+            ))?;
+            let items = statement.query_map(
+                params![user, cutoff, filter.outcome, filter.track_id, filter.instance_id, filter.only_failed, limit, offset],
+                log_row,
+            )?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((items, u64::try_from(total)?))
         }).await
     }
 

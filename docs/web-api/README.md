@@ -2,6 +2,8 @@
 
 本目录是网页前端十一个领域的接口契约。路径统一以 `/web/api` 开头；字段名为小驼峰，除明确注明的二进制上传/下载外，正文和响应是 UTF-8 JSON。时间戳统一为 Unix 毫秒。
 
+AI / 自动化排查与运维请使用独立的 [管理员 API `/api/admin`](../admin-api.md)：仅接受管理员本人 API key 的 Bearer 认证，不接受 Cookie。它不改变本目录接口的 Cookie-only 与同源 CSRF 约束，管理员 API key 也不能访问 `/web/api`。
+
 - [认证与会话](auth.md)
 - [用户与 API key](users.md)
 - [运行时设置](settings.md)

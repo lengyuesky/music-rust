@@ -27,7 +27,7 @@ pub(super) fn router() -> Router<AppState> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SettingsView {
+pub(crate) struct SettingsView {
     settings: SettingsValues,
     configured: Vec<&'static str>,
     platforms: Vec<PlatformInfo>,
@@ -35,7 +35,7 @@ struct SettingsView {
     board_platforms: Vec<PlatformInfo>,
 }
 
-fn view(state: &AppState) -> SettingsView {
+pub(crate) fn view(state: &AppState) -> SettingsView {
     let settings = state.settings.snapshot();
     let ready = state.supervisor.ready_platforms();
     SettingsView {

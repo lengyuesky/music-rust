@@ -12,6 +12,7 @@ pub(crate) fn router(state: AppState) -> Router {
     let proxy = Proxy::new(state.clone());
     Router::new()
         .merge(web::router(state.clone()))
+        .merge(crate::admin_api::router(state.clone()))
         .fallback(move |state: State<AppState>, request: Request| {
             let proxy = proxy.clone();
             async move { dispatch(state, request, proxy).await }
@@ -42,6 +43,10 @@ pub(super) async fn dispatch(
         } else {
             (StatusCode::METHOD_NOT_ALLOWED, [(h::ALLOW, "GET, HEAD")]).into_response()
         };
+    }
+    if matches_prefix(path, "/api/admin") {
+        // 管理员保留路径绝不回落服务插件；正常 API 路径由独立路由处理。
+        return web::WebError::new(lxsc_proto::ErrorCode::NotFound, "接口不存在").into_response();
     }
     let routes = state.supervisor.service_routes();
     let Some((route, mount)) = service_match(&routes, path) else {

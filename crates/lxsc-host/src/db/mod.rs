@@ -22,7 +22,7 @@ pub use self::core::{Db, DbMetricsSnapshot, DbPoolMetricsSnapshot, now_ms};
 pub(crate) use api_keys::ApiKeyView;
 pub(crate) use covers::{CoverActor, PlaylistCoverAccess, StoredCover};
 pub(crate) use library::PlaylistListScope;
-pub(crate) use playback_logs::{MAX_LOG_EVENTS, PlaybackEvent, PlaybackLog};
+pub(crate) use playback_logs::{MAX_LOG_EVENTS, PlaybackEvent, PlaybackLog, PlaybackLogFilter};
 pub use plugins::PluginRecord;
 pub(crate) use sources::{SourceInstance, SourceView};
 pub use storage::StorageError;

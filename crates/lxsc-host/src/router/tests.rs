@@ -128,6 +128,9 @@ fn mount_order_and_path_segments() {
     assert!(find("/alphabeta/path").is_none());
     assert!(matches_prefix("/web/api", "/web"));
     assert!(!matches_prefix("/webhook", "/web"));
+    assert!(RESERVED_PREFIXES.contains(&"/api/admin"));
+    assert!(matches_prefix("/api/admin/diagnostics", "/api/admin"));
+    assert!(!matches_prefix("/api/administer", "/api/admin"));
 }
 
 #[test]

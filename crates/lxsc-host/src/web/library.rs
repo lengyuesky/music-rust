@@ -28,7 +28,7 @@ impl From<LibraryError> for WebError {
     }
 }
 
-pub(super) fn page<T>(items: Vec<T>, query: &PageQuery) -> PageResponse<T> {
+pub(crate) fn page<T>(items: Vec<T>, query: &PageQuery) -> PageResponse<T> {
     let total = items.len() as u64;
     query.response(
         items

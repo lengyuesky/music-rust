@@ -16,6 +16,7 @@ pub mod db;
 pub mod plugins;
 pub mod secret;
 
+mod admin_api;
 mod auth;
 pub(crate) mod backup;
 mod catalog;

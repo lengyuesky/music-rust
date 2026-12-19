@@ -71,7 +71,7 @@ pub(super) fn accepts_upload(parts: &Parts, media_type: &str) -> bool {
         && matches!(media_type, "application/octet-stream" | "application/gzip")
 }
 
-struct PluginId(String);
+pub(crate) struct PluginId(pub(crate) String);
 impl FromRequestParts<AppState> for PluginId {
     type Rejection = WebError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, WebError> {
@@ -242,7 +242,10 @@ async fn current_view(state: &AppState, id: &str) -> Result<PluginView, WebError
     view(state, record).await
 }
 
-async fn list(State(state): State<AppState>, _: AdminUser) -> Result<Json<Value>, WebError> {
+pub(crate) async fn list(
+    State(state): State<AppState>,
+    _: AdminUser,
+) -> Result<Json<Value>, WebError> {
     let records = state.db.plugins().await.map_err(WebError::database)?;
     let mut items = Vec::with_capacity(records.len());
     for record in records {
@@ -261,7 +264,7 @@ async fn list(State(state): State<AppState>, _: AdminUser) -> Result<Json<Value>
     ))
 }
 
-async fn detail(
+pub(crate) async fn detail(
     State(state): State<AppState>,
     _: AdminUser,
     PluginId(id): PluginId,
@@ -293,7 +296,11 @@ async fn services(State(state): State<AppState>, _: LoggedInUser) -> Result<Json
 #[serde(deny_unknown_fields)]
 struct EmptyRequest {}
 
-async fn control(state: &AppState, id: &str, operation: &str) -> Result<Json<Value>, WebError> {
+pub(crate) async fn control(
+    state: &AppState,
+    id: &str,
+    operation: &str,
+) -> Result<Json<Value>, WebError> {
     let _guard = state.plugin_store.lock_plugin(id).await?;
     state.plugin_store.ensure_open()?;
     let status = state
@@ -410,10 +417,10 @@ async fn mount(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SettingsRequest {
+pub(crate) struct SettingsRequest {
     settings: Settings,
 }
-async fn settings(
+pub(crate) async fn settings(
     State(state): State<AppState>,
     _: AdminUser,
     PluginId(id): PluginId,
@@ -451,12 +458,12 @@ async fn settings(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IndexQuery {
+pub(crate) struct IndexQuery {
     url: Option<String>,
     #[serde(default)]
     mirror: bool,
 }
-async fn index(
+pub(crate) async fn index(
     State(state): State<AppState>,
     _: AdminUser,
     WebQuery(query): WebQuery<IndexQuery>,
