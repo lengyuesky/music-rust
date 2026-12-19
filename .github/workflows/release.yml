@@ -22,7 +22,7 @@ env:
 
 jobs:
   prepare:
-    name: 核对 Tag 与宿主版本
+    name: 核对 Tag、宿主及五插件版本
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -38,7 +38,7 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag 必须匹配已提交源码版本
+      - name: Tag 必须匹配已提交源码与全部插件清单
         id: version
         shell: bash
         env:
@@ -47,13 +47,15 @@ jobs:
           mkdir -p .ci
           scripts/dx node --input-type=module - "$RELEASE_TAG" <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs'
-          import { requireValue, validVersion } from './scripts/plugin-tools.mjs'
+          import { readManifest, requireValue, validVersion } from './scripts/plugin-tools.mjs'
           const tag = process.argv[2]
           requireValue(tag.startsWith('v') && validVersion(tag.slice(1)), '发布 Tag 必须是 v 加合法 SemVer')
           const version = tag.slice(1)
           requireValue(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version), '镜像标签最长 128 字符且不支持 SemVer 的 + 构建元信息，请使用可发布的版本 Tag')
           const workspace = readFileSync('Cargo.toml', 'utf8').match(/\[workspace\.package\]([\s\S]*?)(?=\n\[|$)/)?.[1]
           requireValue(workspace?.match(/^version\s*=\s*"([^"]+)"/m)?.[1] === version, 'Tag 与 workspace.package.version 不一致，请先提交版本更新')
+          const directories = ['plugins/sources/lx', 'plugins/sources/chksz', 'plugins/platforms/musicsdk', 'plugins/services/subsonic', 'plugins/services/fnmusic']
+          for (const directory of directories) requireValue(readManifest(directory).version === version, '五插件清单版本必须与 Tag 和二进制握手版本一致')
           writeFileSync('.ci/release-version', version)
           NODE
           git show-ref --verify "refs/tags/$RELEASE_TAG"
@@ -72,7 +74,7 @@ jobs:
       contents: read
 
   native:
-    name: 原生 musl 编译宿主、镜像解码与 digest（${{ matrix.arch }}）
+    name: 原生 musl 编译、镜像解码与 digest（${{ matrix.arch }}）
     needs: [prepare, checks]
     strategy:
       fail-fast: false
@@ -99,8 +101,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       # rust:1.100.0-alpine3.24 原生 musl；不安装宿主工具链、不使用 QEMU 交叉编译。
-      # 插件包不随 Release 发布，由 plugins.yml 打包进各插件目录的 dist/。
-      - name: 编译宿主，strip 并验证无动态链接
+      - name: 编译宿主和全部五插件，strip 并验证无动态链接
         shell: bash
         run: |
           scripts/dx sh -eu -c '
@@ -108,9 +109,11 @@ jobs:
             arch=$2
             rustc -vV | grep -Fx "host: $target"
             export RUSTFLAGS="-C target-feature=+crt-static"
-            cargo build --locked --release --target "$target" -p lxsc-host --bin lxsc
+            cargo build --locked --release --target "$target" --bins \
+              -p lxsc-host -p lxsc-plugin-lx -p lxsc-plugin-chksz \
+              -p lxsc-plugin-musicsdk -p lxsc-plugin-subsonic -p lxsc-plugin-fnmusic
             mkdir -p ".ci/bin/$arch"
-            for name in lxsc; do
+            for name in lxsc lxsc-plugin-lx lxsc-plugin-chksz lxsc-plugin-musicsdk lxsc-plugin-subsonic lxsc-plugin-fnmusic; do
               binary=".ci/bin/$arch/$name"
               cp "/cache/target/$target/release/$name" "$binary"
               strip "$binary"
@@ -123,7 +126,7 @@ jobs:
               fi
             done
           ' build-release "$RUST_TARGET" "$RELEASE_ARCH"
-      - name: 保存原生宿主二进制供 Release 汇总
+      - name: 保存原生二进制供双架构打包
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: binaries-${{ matrix.arch }}
@@ -175,7 +178,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: 宿主 Release 资产与完整镜像标签
+    name: 双架构插件包、Release 资产与完整镜像标签
     needs: [prepare, native]
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -195,12 +198,12 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - name: 汇总 amd64 宿主
+      - name: 汇总 amd64 宿主与五插件
         uses: actions/download-artifact@v4
         with:
           name: binaries-amd64
           path: .ci/bin/amd64
-      - name: 汇总 arm64 宿主
+      - name: 汇总 arm64 宿主与五插件
         uses: actions/download-artifact@v4
         with:
           name: binaries-arm64
@@ -211,10 +214,25 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: .ci/digests
-      - name: 汇总双架构宿主二进制、许可与摘要
+      - name: 每个版本打一个双架构插件包，按真实字节生成索引
         shell: bash
         run: |
           mkdir -p .ci/release
+          scripts/dx sh -eu -c '
+            version=$1
+            prefix=$2
+            for directory in plugins/sources/lx plugins/sources/chksz plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic; do
+              id=${directory##*/}
+              scripts/package-plugin "$directory" ".ci/release/$id-$version.tar.gz" \
+                --bin "linux-amd64=.ci/bin/amd64/lxsc-plugin-$id" \
+                --bin "linux-arm64=.ci/bin/arm64/lxsc-plugin-$id"
+            done
+            node scripts/generate-plugin-index.mjs --packages .ci/release --base-url "$prefix" \
+              --output plugins/index.json plugins/sources/lx plugins/sources/chksz \
+              plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic
+            node scripts/generate-plugin-index.mjs --check
+            cp plugins/index.json .ci/release/index.json
+          ' package-release "$RELEASE_VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           cp .ci/bin/amd64/lxsc .ci/release/lxsc-linux-amd64
           cp .ci/bin/arm64/lxsc .ci/release/lxsc-linux-arm64
           cp LICENSE .ci/release/LICENSE
@@ -227,7 +245,7 @@ jobs:
             test "$(tr -d '\r\n' < .ci/is-draft)" = true || { printf '%s\n' '该版本已经发布，禁止覆盖；请使用新的版本 Tag。' >&2; exit 1; }
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "lxsc $RELEASE_TAG" \
-              --notes '纯 Rust 宿主。宿主二进制分别提供 linux-amd64 / linux-arm64。插件包不随 Release 发布：官方双架构插件包存放在仓库各插件目录的 dist/，默认索引 main/plugins/index.json 指向它们。镜像不预装插件，首次启动请设置至少 12 字符的 LXSC_ADMIN_PASSWORD 并访问 /web/。'
+              --notes '纯 Rust 宿主与五个独立原生插件。宿主二进制分别提供 linux-amd64 / linux-arm64；每个插件包同时包含两种架构。index.json 的下载地址、SHA-256 和 size 来自本次真实产物。镜像不预装插件，首次启动请设置至少 12 字符的 LXSC_ADMIN_PASSWORD 并访问 /web/。'
           fi
           gh release upload "$RELEASE_TAG" .ci/release/* --clobber
       - name: 配置 Buildx 合并原生镜像，不运行 QEMU
@@ -255,4 +273,75 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false --prerelease=true --latest=false
           else
             gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=true
+          fi
+
+  index-pr:
+    name: 为宿主默认 main 索引提交发布更新 PR
+    needs: [prepare, publish]
+    # 预发布索引作为 Release 资产使用，不自动进入稳定官方市场。
+    if: needs.prepare.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      INDEX_BRANCH: plugin-index/${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: 检出默认索引所在 main，不直接推默认分支
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 确认 main 已切换到 Rust 布局
+        id: ready
+        shell: bash
+        run: |
+          if [[ -f Cargo.toml && -f scripts/plugin-tools.mjs && -f plugins/index.json ]]; then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'ready=false\n' >> "$GITHUB_OUTPUT"
+            printf '%s\n' '::warning::main 尚未合入 Rust 重写；请先使用本次 Release 的 index.json，合并重写后再更新默认索引。'
+          fi
+      - name: 下载已公开的真实 Release 索引并准备独立分支
+        if: steps.ready.outputs.ready == 'true'
+        shell: bash
+        run: |
+          mkdir -p .ci/published
+          gh release download "$RELEASE_TAG" --pattern index.json --dir .ci/published
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$INDEX_BRANCH" >/dev/null 2>&1; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -X POST -f "ref=refs/heads/$INDEX_BRANCH" -f "sha=$(git rev-parse HEAD)" >/dev/null
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=$INDEX_BRANCH" > .ci/index-file.json
+          scripts/dx node --input-type=module - "$RELEASE_TAG" "$INDEX_BRANCH" <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { requireValue, validateIndex } from './scripts/plugin-tools.mjs'
+          const file = JSON.parse(readFileSync('.ci/index-file.json', 'utf8'))
+          const current = validateIndex(JSON.parse(Buffer.from(file.content, 'base64').toString('utf8')))
+          const published = validateIndex(JSON.parse(readFileSync('.ci/published/index.json', 'utf8')))
+          for (const next of published.plugins) {
+            const previous = current.plugins.find(plugin => plugin.id === next.id)
+            if (!previous) { current.plugins.push(next); continue }
+            requireValue(previous.kind === next.kind, '同 id 插件 kind 不能改变')
+            for (const version of next.versions) {
+              const existing = previous.versions.find(item => item.version === version.version && item.protocol === version.protocol)
+              if (existing) requireValue(existing.sha256 === version.sha256 && existing.size === version.size && existing.url === version.url, '已经发布的同版本资产不能替换')
+              else previous.versions.push(version)
+            }
+            previous.name = next.name; previous.description = next.description
+          }
+          validateIndex(current)
+          const content = Buffer.from(`${JSON.stringify(current, null, 2)}\n`).toString('base64')
+          writeFileSync('.ci/index-update.json', JSON.stringify({ message: `ci: 更新 ${process.argv[2]} 官方插件索引`, branch: process.argv[3], sha: file.sha, content }))
+          NODE
+          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json" -X PUT --input .ci/index-update.json >/dev/null
+      - name: 创建 main 索引更新 PR，保留分支保护与人工合并
+        if: steps.ready.outputs.ready == 'true'
+        shell: bash
+        run: |
+          if [[ "$(gh pr list --head "$INDEX_BRANCH" --base main --state open --json number --jq 'length')" == 0 ]]; then
+            gh pr create --head "$INDEX_BRANCH" --base main --title "ci: 更新 $RELEASE_TAG 官方插件索引" \
+              --body '本 PR 仅更新宿主默认地址读取的 plugins/index.json。版本条目来自已经公开的 GitHub Release，SHA-256 与 size 为实际双架构插件包的计算结果，保留已有版本且拒绝替换同版本资产。合并后首次启动插件市场即可使用这些版本；合并前可将 LXSC_PLUGIN_INDEX 指向该 Release 的 index.json。'
           fi

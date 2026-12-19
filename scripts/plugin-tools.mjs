@@ -8,7 +8,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 
 export const targets = ['linux-amd64', 'linux-arm64']
 export const packageLimit = 256 * 1024 * 1024
-export const kinds = { source: 'sources', platform: 'platforms', service: 'services' }
+const kinds = { source: 'sources', platform: 'platforms', service: 'services' }
 const capabilities = ['search.tracks', 'search.artists', 'search.albums', 'track', 'boards', 'songlists', 'songlist.tags', 'artist', 'artist.albums', 'album', 'lyric', 'pic']
 export function requireValue(condition, message) { if (!condition) throw new Error(message) }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)

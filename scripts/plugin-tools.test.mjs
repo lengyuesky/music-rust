@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -11,26 +11,20 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { gzipSync, gunzipSync } from 'node:zlib'
-import { checkIndex, generateIndex, main, stalePlugins } from './generate-plugin-index.mjs'
+import { generateIndex, main } from './generate-plugin-index.mjs'
 import { readPackage, sha256, targets, validateIndex, validateManifest, validateUrl, validVersion } from './plugin-tools.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const official = validateIndex(JSON.parse(readFileSync(join(root, 'plugins/index.json'), 'utf8')))
 // 稳定索引日后会出现已发布版本；空版本回归使用相同五份元数据构造夹具，不限制市场永远为空。
 const unpublished = { index: 1, plugins: official.plugins.map(plugin => ({ ...plugin, versions: [] })) }
-const base = 'https://example.test/owner/repo/main'
-const cargo = version => `[workspace]\nmembers = ["sources/lx"]\n\n[workspace.package]\nversion = "${version}"\n`
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'lxsc-pkg-test-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const plugin = join(directory, 'sources', 'lx')
   mkdirSync(join(plugin, 'licenses'), { recursive: true })
-  mkdirSync(join(plugin, 'dist'), { recursive: true })
   const manifest = JSON.parse(readFileSync(join(root, 'plugins/sources/lx/plugin.json'), 'utf8'))
   writeFileSync(join(plugin, 'plugin.json'), JSON.stringify(manifest))
-  // 与真实插件相同：版本继承工作区，另带一个不应被当作包名的 [[bin]]。
-  writeFileSync(join(directory, 'Cargo.toml'), cargo(manifest.version))
-  writeFileSync(join(plugin, 'Cargo.toml'), '[package]\nname = "lxsc-plugin-lx"\nversion.workspace = true\npublish = false\n\n[[bin]]\nname = "lx-test-helper"\npath = "tests/helper.rs"\n')
   writeFileSync(join(plugin, 'NOTICE'), '合成第三方说明\n')
   writeFileSync(join(plugin, 'licenses', 'test-LICENSE'), '合成许可正文\n')
   mkdirSync(join(plugin, 'js-bridge', 'vendor'), { recursive: true })
@@ -39,7 +33,7 @@ function fixture(t) {
   const arm64 = join(directory, 'arm64=binary')
   writeFileSync(amd64, '#!/bin/sh\nprintf amd64\n')
   writeFileSync(arm64, '#!/bin/sh\nprintf arm64\n')
-  return { directory, plugin, manifest, amd64, arm64, output: join(plugin, 'dist', `lx-${manifest.version}.tar.gz`) }
+  return { directory, plugin, manifest, amd64, arm64, output: join(directory, 'lx-0.1.0.tar.gz') }
 }
 function invoke(args) {
   return spawnSync(join(root, 'scripts/package-plugin'), args, { encoding: 'utf8' })
@@ -115,80 +109,34 @@ test('资源链接不能进入官方包', t => {
   symlinkSync(f.amd64, join(f.plugin, 'licenses', 'unsafe-link'))
   assert.equal(invoke([f.plugin, f.amd64, f.output, 'linux-amd64']).status, 2)
 })
-test('索引按 dist 里的真实双架构包计算仓库地址、哈希与 size，并能 --check', t => {
+test('索引生成从真实双架构包计算哈希、size，并能 --check', t => {
   const f = fixture(t)
   dual(f)
-  const index = generateIndex([f.plugin], base)
+  const index = generateIndex([f.plugin], f.directory, 'https://example.test/releases/download/v0.1.0')
   const version = index.plugins[0].versions[0]
-  assert.equal(version.url, `${base}/plugins/sources/lx/dist/lx-0.1.0.tar.gz`)
+  assert.equal(version.url, 'https://example.test/releases/download/v0.1.0/lx-0.1.0.tar.gz')
   assert.equal(version.sha256, sha256(readFileSync(f.output)))
   assert.equal(version.size, readFileSync(f.output).length)
-  assert.deepEqual(checkIndex(index, [f.plugin]), [])
   const path = join(f.directory, 'index.json')
-  main(['--base-url', base, '--output', path, f.plugin])
+  main(['--packages', f.directory, '--base-url', 'https://example.test/releases/download/v0.1.0', '--output', path, f.plugin])
   main(['--check', path, f.plugin])
-  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), index)
   for (const patch of [{ sha256: 'abc' }, { size: -1 }, { url: 'file:///tmp/plugin' }]) {
     const bad = structuredClone(index)
     Object.assign(bad.plugins[0].versions[0], patch)
     assert.throws(() => validateIndex(bad))
   }
-  for (const patch of [{ sha256: '0'.repeat(64) }, { size: version.size + 1 }, { version: '0.1.1' }, { url: `${base}/plugins/sources/lx/dist/other.tar.gz` }, { url: `${version.url}?v=1` }]) {
-    const bad = structuredClone(index)
-    Object.assign(bad.plugins[0].versions[0], patch)
-    assert.throws(() => checkIndex(bad, [f.plugin]))
-  }
-  // dist 已有包但索引仍为空、描述被手改或多列插件，都不能通过。
-  assert.throws(() => checkIndex({ index: 1, plugins: [{ ...index.plugins[0], versions: [] }] }, [f.plugin]))
-  assert.throws(() => checkIndex({ index: 1, plugins: [{ ...index.plugins[0], description: '手改' }] }, [f.plugin]))
-  assert.throws(() => checkIndex({ index: 1, plugins: [...index.plugins, { ...index.plugins[0], id: 'other' }] }, [f.plugin]))
   const repeated = structuredClone(index)
   repeated.plugins[0].versions.push(repeated.plugins[0].versions[0])
   assert.throws(() => validateIndex(repeated))
 })
-test('未打包插件生成空版本并列为待打包；dist 只能保留一个最新包', t => {
-  const f = fixture(t)
-  const empty = generateIndex([f.plugin], base)
-  assert.deepEqual(empty.plugins[0].versions, [])
-  assert.equal(empty.plugins[0].description, f.manifest.description)
-  assert.deepEqual(checkIndex(empty, [f.plugin]), ['lx：源码清单 0.1.0，尚未打包'])
-  assert.deepEqual(stalePlugins([f.plugin], { workspace: f.directory }), [f.plugin])
-  dual(f)
-  assert.deepEqual(stalePlugins([f.plugin], { workspace: f.directory }), [])
-  assert.deepEqual(stalePlugins([f.plugin], { force: true, workspace: f.directory }), [f.plugin])
-  writeFileSync(join(f.plugin, 'dist', '.DS_Store'), '')
-  assert.equal(generateIndex([f.plugin], base).plugins[0].versions.length, 1)
-  for (const name of ['lx-0.0.9.tar.gz', 'notes.txt']) {
-    const extra = join(f.plugin, 'dist', name)
-    writeFileSync(extra, readFileSync(f.output))
-    assert.throws(() => generateIndex([f.plugin], base))
-    assert.throws(() => stalePlugins([f.plugin], { workspace: f.directory }))
-    rmSync(extra)
-  }
-  renameSync(f.output, join(f.plugin, 'dist', 'lx-latest.tar.gz'))
-  assert.throws(() => generateIndex([f.plugin], base))
-})
-test('源码提升版本后旧包只算待打包，Cargo 版本或包名不一致时拒绝打包', t => {
-  const f = fixture(t)
-  dual(f)
-  const index = generateIndex([f.plugin], base)
-  writeFileSync(join(f.plugin, 'plugin.json'), JSON.stringify({ ...f.manifest, version: '0.2.0' }))
-  assert.throws(() => generateIndex([f.plugin], base))
-  assert.deepEqual(checkIndex(index, [f.plugin]), ['lx：源码清单 0.2.0，已打包 0.1.0'])
-  assert.throws(() => stalePlugins([f.plugin], { workspace: f.directory }), /Cargo 包版本 0\.1\.0/)
-  writeFileSync(join(f.directory, 'Cargo.toml'), cargo('0.2.0'))
-  assert.deepEqual(stalePlugins([f.plugin], { workspace: f.directory }), [f.plugin])
-  writeFileSync(join(f.plugin, 'Cargo.toml'), '[package]\nname = "lx"\nversion = "0.2.0"\n')
-  assert.throws(() => stalePlugins([f.plugin], { workspace: f.directory }), /lxsc-plugin-lx/)
-})
-test('索引拒绝单架构包、重复插件与源码/包说明不一致', t => {
+test('索引拒绝单架构包、重复插件与源码/包版本不一致', t => {
   const f = fixture(t)
   assert.equal(invoke([f.plugin, f.amd64, f.output, 'linux-amd64']).status, 0)
-  assert.throws(() => generateIndex([f.plugin], base))
+  assert.throws(() => generateIndex([f.plugin], f.directory, 'https://example.test/releases'))
   dual(f)
-  assert.throws(() => generateIndex([f.plugin, f.plugin], base))
+  assert.throws(() => generateIndex([f.plugin, f.plugin], f.directory, 'https://example.test/releases'))
   writeFileSync(join(f.plugin, 'plugin.json'), JSON.stringify({ ...f.manifest, description: '与包不一致' }))
-  assert.throws(() => generateIndex([f.plugin], base))
+  assert.throws(() => generateIndex([f.plugin], f.directory, 'https://example.test/releases'))
 })
 test('归档读取拒绝损坏校验和、截断和终止块后的隐藏内容', t => {
   const f = fixture(t)
@@ -208,8 +156,7 @@ test('真实宿主 store/index 接受初始空版本和生成索引，包预检�
   const server = createServer((_request, response) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(served)) })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => server.close())
-  const indexBase = `http://127.0.0.1:${server.address().port}`
-  const indexUrl = `${indexBase}/index.json`
+  const indexUrl = `http://127.0.0.1:${server.address().port}/index.json`
   const portPicker = createSocketServer()
   portPicker.listen(0, '127.0.0.1'); await once(portPicker, 'listening')
   const port = portPicker.address().port
@@ -236,7 +183,7 @@ test('真实宿主 store/index 接受初始空版本和生成索引，包预检�
   const empty = await response.json()
   assert.equal(empty.plugins.length, 5)
   for (const plugin of empty.plugins) { assert.deepEqual(plugin.versions, []); assert.equal(plugin.latestCompatibleVersion, null) }
-  served = generateIndex([f.plugin], indexBase)
+  served = generateIndex([f.plugin], f.directory, indexUrl)
   response = await index(); assert.equal(response.status, 200)
   assert.equal((await response.json()).plugins[0].latestCompatibleVersion, '0.1.0')
   const preview = await fetch(`${origin}/web/api/plugins/install/upload/preview`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/gzip' }, body: readFileSync(f.output) })
@@ -244,11 +191,11 @@ test('真实宿主 store/index 接受初始空版本和生成索引，包预检�
   const token = (await preview.json()).confirmToken
   assert.equal((await fetch(`${origin}/web/api/plugins/install/staging/${token}`, { method: 'DELETE', headers })).status, 204)
   for (const patch of [{ sha256: 'invalid' }, { url: 'https://example.test/package#part' }]) {
-    served = generateIndex([f.plugin], indexBase)
+    served = generateIndex([f.plugin], f.directory, indexUrl)
     Object.assign(served.plugins[0].versions[0], patch)
     assert.equal((await index()).status, 400)
   }
-  served = generateIndex([f.plugin], indexBase)
+  served = generateIndex([f.plugin], f.directory, indexUrl)
   served.plugins[0].versions.push(served.plugins[0].versions[0])
   assert.equal((await index()).status, 400)
 })

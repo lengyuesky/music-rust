@@ -13,8 +13,6 @@ data
 **/data
 dist
 web/dist
-# 插件包随源码提交在 plugins/<类型>/<id>/dist/，宿主镜像不需要，避免更新插件包时打乱构建缓存。
-plugins/*/*/dist
 .env
 .env.*
 *.log

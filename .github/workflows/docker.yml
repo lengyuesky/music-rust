@@ -7,7 +7,6 @@ on:
       - 'docs/**'
       - 'README.md'
       - 'plugins/index.json'
-      - 'plugins/*/*/dist/**'
       - '.gitignore'
   workflow_dispatch:
     inputs:

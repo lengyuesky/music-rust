@@ -35,7 +35,7 @@ docker/build.Dockerfile      钉死 digest 的 Alpine Rust 开发/CI 环境
 Dockerfile                   源码生产构建与复用预编宿主的 ci target
 docker-compose.yml           零预装插件的生产/本地测试编排
 config.example.yaml          九个文件配置键与 LXSC_* 环境说明
-.github/workflows/           CI、容器镜像、双原生架构 Release、插件包与默认索引
+.github/workflows/           CI、双原生架构 Release、默认索引更新 PR
 tests/fixtures/              源/平台/服务夹具与 H1–H5/H7 端到端回归
 docs/                        插件协议、内部开发指南与十一个领域 Web API
 ```
@@ -56,7 +56,7 @@ docs/                        插件协议、内部开发指南与十一个领域
 | `trust_proxy` | `LXSC_TRUST_PROXY` | `false` | 环境支持 true/false/1/0；只有可信来源的转发头影响 HTTPS 与客户端地址 |
 | `trusted_proxies` | `LXSC_TRUSTED_PROXIES` | `[]` | YAML 是 CIDR 数组，环境用逗号分隔；启用 trust_proxy 时不能为空，不接受 IPv4 映射 IPv6 网段 |
 | `log_level` | `LXSC_LOG_LEVEL` | `info` | error/warn/info/debug |
-| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json` | 默认指向仓库内各插件 `dist/` 的最新包，也可指向第三方 HTTP(S) 索引 |
+| `plugin_index` | `LXSC_PLUGIN_INDEX` | `https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json` | 可指向真实 Release 索引或第三方 HTTP(S) 索引 |
 
 播放、曲库、封面和 `network*` 为数据库中的运行时设置，不属于启动 YAML。网络下发含 `allowPrivate` 和三个数值上限，代理仍固定取启动配置。
 
@@ -183,6 +183,6 @@ SQLite 使用 WAL，开启外键；所有字段实际定义以 `migrations/0001_
 
 生产 Dockerfile 的 Rust builder 和 FFmpeg builder 在目标架构运行，musl 静态宿主与最小 LGPL 解码器进入 Alpine 3.24 运行层，uid 1000、`/data` 卷、端口 8080、`wget /healthz` 健康检查。运行层绝不预装插件；`ci` target 直接拷贝 `.ci/bin/${TARGETARCH}/lxsc`，不触发无关源码 builder。
 
-CI 统一通过容器执行格式、严格 Clippy、全 workspace 测试、JS/网页产物一致性和索引/清单/工具回归。Release 先核对 Tag 与 workspace 版本，两个原生 runner 分别构建和实际解码验证镜像，汇总两个宿主二进制，上传校验和/许可，最后合并 `linux/amd64,linux/arm64` 标签；插件包不随 Release 发布。插件包工作流只为清单与 `dist/` 包不一致的插件在两个原生 runner 上编译，替换各插件 `dist/` 的唯一包并按真实字节重写 `main/plugins/index.json`，不填未打包的 URL 或伪造摘要。
+CI 统一通过容器执行格式、严格 Clippy、全 workspace 测试、JS/网页产物一致性和索引/清单/工具回归。Release 先核对 Tag、workspace 与五插件版本，两个原生 runner 分别构建和实际解码验证镜像，汇总五个双架构包及两个宿主二进制，上传真实索引/校验和/许可，最后合并 `linux/amd64,linux/arm64` 标签。稳定官方索引通过发布 PR 更新 main，不绕过分支保护，不填未发布 URL 或伪造摘要。
 
 库结构调整应新增经过协调的正式迁移，不在已投入使用的版本 1 初始 SQL 上悄悄修改。历史并行开发曾合并初始迁移，已处于版本 1 的数据不会自动重跑；测试使用新的临时数据目录，不能删除有价值的数据来绕过迁移。

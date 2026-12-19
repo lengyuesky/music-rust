@@ -100,7 +100,7 @@ bin/linux-arm64/<可执行文件>
     "id": "lx", "kind": "source", "name": "洛雪音源", "description": "…",
     "versions": [{
       "version": "0.1.0", "protocol": 1,
-      "url": "https://raw.githubusercontent.com/…/main/plugins/sources/lx/dist/lx-0.1.0.tar.gz",
+      "url": "https://github.com/…/releases/download/…/lx-0.1.0.tar.gz",
       "sha256": "…", "size": 1234567
     }]
   }]
@@ -109,7 +109,7 @@ bin/linux-arm64/<可执行文件>
 
 一个插件的一个版本（同一协议主版本）只有一个 `url`、一个 `sha256` 和一个 `size`，不按架构拆成多个下载条目。官方发布的 `.tar.gz` 同时包含 `linux-amd64`、`linux-arm64` 两个二进制，并保留这两个 `entry`；宿主按本机架构选择入口。
 
-`versions` 可以是空数组 `[]`：插件尚未打包时，官方索引只列说明，不填伪造摘要或不存在的下载链接；宿主正常解析空数组，只是没有可安装的兼容版本。官方插件包不随 Release 发布，而是存放在仓库 `plugins/<类型>/<id>/dist/<id>-<版本>.tar.gz`，每个插件只保留最新一个包，官方索引每个插件至多一个版本。`.github/workflows/plugins.yml` 发现 `plugin.json` 与 `dist/` 包内清单不一致时，用 `scripts/package-plugin` 重新打包、用 `scripts/generate-plugin-index.mjs` 按真实包字节重写索引并提交回 `main`。
+`versions` 可以是空数组 `[]`。首个 Rust Release 发布前，仓库索引列出五个官方插件的说明但不填版本，避免使用伪造摘要或不存在的下载链接；宿主正常解析空数组，只是没有可安装的兼容版本。发布工作流用 `scripts/package-plugin` 和 `scripts/generate-plugin-index.mjs` 从真实产物生成版本条目，上传 Release 的 `index.json`，稳定发布后提交更新 `main/plugins/index.json` 的 PR；合并前可用 `LXSC_PLUGIN_INDEX` 指向该 Release 索引。
 
 从索引安装时强制校验 `sha256` 与压缩包 `size`，并核对包内 `id`、`kind`、`version`。索引要求 `index: 1`、唯一插件 `id`、合法 SemVer、64 位十六进制 SHA-256，版本与协议组合不能重复，下载地址只能是无凭据、无片段的 HTTP/HTTPS URL。经任意 URL 或手动上传安装时不校验哈希，但宿主在落盘前向管理员展示 `id`、`name`、`version`、`kind`、来源地址，管理员确认后才安装。
 
