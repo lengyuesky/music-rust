@@ -1325,6 +1325,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lxsc-plugin-meting"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "httpdate",
+ "lxsc-host",
+ "lxsc-plugin-sdk",
+ "lxsc-proto",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "lxsc-plugin-musicsdk"
 version = "0.1.0"
 dependencies = [

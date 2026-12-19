@@ -22,7 +22,7 @@ env:
 
 jobs:
   prepare:
-    name: 核对 Tag、宿主及五插件版本
+    name: 核对 Tag、宿主及六插件版本
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -54,8 +54,8 @@ jobs:
           requireValue(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version), '镜像标签最长 128 字符且不支持 SemVer 的 + 构建元信息，请使用可发布的版本 Tag')
           const workspace = readFileSync('Cargo.toml', 'utf8').match(/\[workspace\.package\]([\s\S]*?)(?=\n\[|$)/)?.[1]
           requireValue(workspace?.match(/^version\s*=\s*"([^"]+)"/m)?.[1] === version, 'Tag 与 workspace.package.version 不一致，请先提交版本更新')
-          const directories = ['plugins/sources/lx', 'plugins/sources/chksz', 'plugins/platforms/musicsdk', 'plugins/services/subsonic', 'plugins/services/fnmusic']
-          for (const directory of directories) requireValue(readManifest(directory).version === version, '五插件清单版本必须与 Tag 和二进制握手版本一致')
+          const directories = ['plugins/sources/lx', 'plugins/sources/chksz', 'plugins/sources/meting', 'plugins/platforms/musicsdk', 'plugins/services/subsonic', 'plugins/services/fnmusic']
+          for (const directory of directories) requireValue(readManifest(directory).version === version, '六插件清单版本必须与 Tag 和二进制握手版本一致')
           writeFileSync('.ci/release-version', version)
           NODE
           git show-ref --verify "refs/tags/$RELEASE_TAG"
@@ -101,7 +101,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       # rust:1.100.0-alpine3.24 原生 musl；不安装宿主工具链、不使用 QEMU 交叉编译。
-      - name: 编译宿主和全部五插件，strip 并验证无动态链接
+      - name: 编译宿主和全部六插件，strip 并验证无动态链接
         shell: bash
         run: |
           # dx 容器以 root 写入；先由 runner 创建 .ci，后续步骤才能在其中建 digests 目录。
@@ -112,10 +112,10 @@ jobs:
             rustc -vV | grep -Fx "host: $target"
             export RUSTFLAGS="-C target-feature=+crt-static"
             cargo build --locked --release --target "$target" --bins \
-              -p lxsc-host -p lxsc-plugin-lx -p lxsc-plugin-chksz \
+              -p lxsc-host -p lxsc-plugin-lx -p lxsc-plugin-chksz -p lxsc-plugin-meting \
               -p lxsc-plugin-musicsdk -p lxsc-plugin-subsonic -p lxsc-plugin-fnmusic
             mkdir -p ".ci/bin/$arch"
-            for name in lxsc lxsc-plugin-lx lxsc-plugin-chksz lxsc-plugin-musicsdk lxsc-plugin-subsonic lxsc-plugin-fnmusic; do
+            for name in lxsc lxsc-plugin-lx lxsc-plugin-chksz lxsc-plugin-meting lxsc-plugin-musicsdk lxsc-plugin-subsonic lxsc-plugin-fnmusic; do
               binary=".ci/bin/$arch/$name"
               cp "/cache/target/$target/release/$name" "$binary"
               strip "$binary"
@@ -200,12 +200,12 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - name: 汇总 amd64 宿主与五插件
+      - name: 汇总 amd64 宿主与六插件
         uses: actions/download-artifact@v4
         with:
           name: binaries-amd64
           path: .ci/bin/amd64
-      - name: 汇总 arm64 宿主与五插件
+      - name: 汇总 arm64 宿主与六插件
         uses: actions/download-artifact@v4
         with:
           name: binaries-arm64
@@ -223,14 +223,14 @@ jobs:
           scripts/dx sh -eu -c '
             version=$1
             prefix=$2
-            for directory in plugins/sources/lx plugins/sources/chksz plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic; do
+            for directory in plugins/sources/lx plugins/sources/chksz plugins/sources/meting plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic; do
               id=${directory##*/}
               scripts/package-plugin "$directory" ".ci/release/$id-$version.tar.gz" \
                 --bin "linux-amd64=.ci/bin/amd64/lxsc-plugin-$id" \
                 --bin "linux-arm64=.ci/bin/arm64/lxsc-plugin-$id"
             done
             node scripts/generate-plugin-index.mjs --packages .ci/release --base-url "$prefix" \
-              --output plugins/index.json plugins/sources/lx plugins/sources/chksz \
+              --output plugins/index.json plugins/sources/lx plugins/sources/chksz plugins/sources/meting \
               plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic
             node scripts/generate-plugin-index.mjs --check
             cp plugins/index.json .ci/release/index.json

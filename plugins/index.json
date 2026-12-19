@@ -32,6 +32,14 @@
       ]
     },
     {
+      "id": "meting",
+      "kind": "source",
+      "name": "Meting 音源",
+      "description": "通过可配置的 Meting API 为网易云、QQ 音乐、酷狗和酷我提供播放、歌词与封面地址",
+      "homepage": "https://github.com/metowolf/Meting-API",
+      "versions": []
+    },
+    {
       "id": "musicsdk",
       "kind": "platform",
       "name": "洛雪五平台元数据",

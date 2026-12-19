@@ -1,0 +1,32 @@
+{
+  "id": "meting",
+  "name": "Meting 音源",
+  "version": "0.1.0",
+  "kind": "source",
+  "protocol": 1,
+  "description": "通过可配置的 Meting API 为网易云、QQ 音乐、酷狗和酷我提供播放、歌词与封面地址",
+  "homepage": "https://github.com/metowolf/Meting-API",
+  "entry": {
+    "linux-amd64": "bin/linux-amd64/lxsc-plugin-meting",
+    "linux-arm64": "bin/linux-arm64/lxsc-plugin-meting"
+  },
+  "settings": [],
+  "source": {
+    "role": "normal",
+    "instances": "multiple",
+    "instance": {
+      "payload": null,
+      "fields": [
+        { "key": "baseUrl", "label": "Meting API 地址", "type": "string", "required": true, "default": "", "help": "例如 https://api.qijieya.cn/meting/" },
+        { "key": "platforms", "label": "启用平台", "type": "string", "required": false, "default": "wy,tx", "help": "逗号或空格分隔：wy、tx、kg、kw" },
+        { "key": "maxQuality", "label": "最高音质", "type": "select", "required": false, "default": "320k", "options": [{"value":"128k","label":"128k"}, {"value":"192k","label":"192k"}, {"value":"320k","label":"320k"}, {"value":"flac","label":"FLAC"}, {"value":"flac24bit","label":"FLAC 24-bit"}] },
+        { "key": "sendBr", "label": "发送音质参数", "type": "boolean", "required": false, "default": false },
+        { "key": "authToken", "label": "鉴权密钥", "type": "secret", "required": false, "default": "" },
+        { "key": "authParam", "label": "鉴权参数名", "type": "select", "required": false, "default": "auth", "options": [{"value":"auth","label":"auth"}, {"value":"token","label":"token"}] },
+        { "key": "enableLyric", "label": "启用歌词", "type": "boolean", "required": false, "default": false },
+        { "key": "enablePic", "label": "启用封面", "type": "boolean", "required": false, "default": false },
+        { "key": "insecure", "label": "允许自签 TLS 证书", "type": "boolean", "required": false, "default": false }
+      ]
+    }
+  }
+}

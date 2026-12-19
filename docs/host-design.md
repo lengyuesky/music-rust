@@ -18,7 +18,8 @@ crates/
 plugins/
   index.json                 官方索引，未发布时 versions: []
   sources/lx/                洛雪音源插件，内含独立 JS prelude
-  sources/chksz/             ChKSz 音源插件
+  sources/chksz/              ChKSz 音源插件
+  sources/meting/             多实例 Meting API 音源插件
   platforms/musicsdk/         五平台元数据插件，内含独立 musicSdk bundle
   services/subsonic/          Subsonic / OpenSubsonic 服务插件
   services/fnmusic/           飞牛音乐服务插件

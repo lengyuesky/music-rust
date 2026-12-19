@@ -69,10 +69,10 @@ jobs:
       # --check 内部依次运行严格 vue-tsc --noEmit、vitest 和 Vite，再比较嵌入产物。
       - name: 前端严格类型、单元测试与嵌入 SPA 产物一致性
         run: web/rebuild --check
-      - name: 官方索引与全部五份清单的协议、字段和目录身份校验
+      - name: 官方索引与全部六份清单的协议、字段和目录身份校验
         run: |
           scripts/dx node scripts/generate-plugin-index.mjs --check plugins/index.json \
-            plugins/sources/lx plugins/sources/chksz plugins/platforms/musicsdk \
+            plugins/sources/lx plugins/sources/chksz plugins/sources/meting plugins/platforms/musicsdk \
             plugins/services/subsonic plugins/services/fnmusic
       - name: 构建真实宿主供索引解析回归使用
         run: scripts/dx cargo build --locked -p lxsc-host --bin lxsc

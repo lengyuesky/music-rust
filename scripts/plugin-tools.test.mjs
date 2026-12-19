@@ -44,9 +44,9 @@ function dual(f) {
   return readPackage(f.output)
 }
 
-test('初始五插件空版本索引通过校验，空版本不能伪造地址或摘要', () => {
-  assert.equal(validateIndex(unpublished).plugins.length, 5)
-  assert.deepEqual(official.plugins.map(plugin => plugin.id).sort(), ['chksz', 'fnmusic', 'lx', 'musicsdk', 'subsonic'])
+test('初始六插件空版本索引通过校验，空版本不能伪造地址或摘要', () => {
+  assert.equal(validateIndex(unpublished).plugins.length, 6)
+  assert.deepEqual(official.plugins.map(plugin => plugin.id).sort(), ['chksz', 'fnmusic', 'lx', 'meting', 'musicsdk', 'subsonic'])
   for (const plugin of unpublished.plugins) assert.deepEqual(plugin.versions, [])
 })
 test('SemVer 与下载 URL 边界校验', () => {
