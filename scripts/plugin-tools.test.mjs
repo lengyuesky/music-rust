@@ -16,7 +16,7 @@ import { readPackage, sha256, targets, validateIndex, validateManifest, validate
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const official = validateIndex(JSON.parse(readFileSync(join(root, 'plugins/index.json'), 'utf8')))
-// 稳定索引日后会出现已发布版本；空版本回归使用相同五份元数据构造夹具，不限制市场永远为空。
+// 稳定索引日后会出现已发布版本；空版本回归使用相同六份元数据构造夹具，不限制市场永远为空。
 const unpublished = { index: 1, plugins: official.plugins.map(plugin => ({ ...plugin, versions: [] })) }
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'lxsc-pkg-test-'))
@@ -181,7 +181,7 @@ test('真实宿主 store/index 接受初始空版本和生成索引，包预检�
   let response = await index()
   assert.equal(response.status, 200)
   const empty = await response.json()
-  assert.equal(empty.plugins.length, 5)
+  assert.equal(empty.plugins.length, 6)
   for (const plugin of empty.plugins) { assert.deepEqual(plugin.versions, []); assert.equal(plugin.latestCompatibleVersion, null) }
   served = generateIndex([f.plugin], f.directory, indexUrl)
   response = await index(); assert.equal(response.status, 200)
