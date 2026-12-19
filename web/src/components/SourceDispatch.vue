@@ -1,20 +1,29 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { NAlert, NCard } from 'naive-ui'
-import { api } from '../api'
+import { useRouter } from 'vue-router'
+import { NAlert, NButton, NCard, NDrawer, NDrawerContent, NEmpty, NTag } from 'naive-ui'
+import { api, ApiError, asApiError } from '../api'
 import type { RuntimeSettings, SettingsView, SourceInstance, SourcePlugin } from '../types'
-import { useTask } from '../state/tasks'
-import { platformName } from '../utils/format'
+import { useDrawerWidth, useTask } from '../state/tasks'
+import { label, platformName, statusType } from '../utils/format'
 import {
+  dispatchActiveCount,
+  dispatchCanMove,
   dispatchEntries,
   dispatchLanes,
-  dispatchParticipates,
+  dispatchMatches,
+  dispatchInstanceParticipates,
   dispatchPlatformCounts,
   dispatchPlatforms,
   dispatchPreview,
-  dispatchSameTarget,
+  dispatchQualityShort,
+  dispatchSaveMove,
   dispatchSummary,
+  dispatchSupportsPlatform,
   dispatchWithMove,
+  pluginDetailPath,
+  sourceCapabilityGroups,
+  sourceInstanceMetadata,
   type DispatchEntry,
   type DispatchLane,
   type DispatchTarget,
@@ -25,6 +34,9 @@ import SourceDispatchCard from './SourceDispatchCard.vue'
 
 const props = defineProps<{ plugins: SourcePlugin[] }>()
 const emit = defineEmits<{ updated: [instance: SourceInstance] }>()
+const router = useRouter()
+const drawerWidth = useDrawerWidth(680)
+const selectedId = ref<string | null>(null)
 const { run, busy, error, retrySeconds } = useTask()
 const pending = ref<{ id: string; target: DispatchTarget } | null>(null)
 const platform = ref<string | null>(null)
@@ -44,14 +56,16 @@ const platformCounts = computed(() => dispatchPlatformCounts(entries.value))
 const lanes = computed(() => dispatchLanes(entries.value, platform.value))
 const normalLane = computed(() => lanes.value[0]!)
 const fallbackLane = computed(() => lanes.value[1]!)
-const locked = computed(() => busy.value || retrySeconds.value > 0)
-const dragged = computed(() => entries.value.find(entry => entry.instance.id === draggingId.value))
-const hasFilterableDimmed = computed(() => Boolean(platform.value || summary.value.inactive > 0))
-const query = computed(() => keyword.value.trim().toLowerCase())
+const fallbackOrders = computed(() => new Map(fallbackLane.value.groups.flatMap(group => group.entries).map((entry, index) => [entry.plugin.id, index + 1])))
+const locked = computed(() => busy.value || pending.value !== null || retrySeconds.value > 0)
+const dragged = computed(() => entries.value.find(entry => entry.plugin.id === draggingId.value))
+const selected = computed(() => entries.value.find(entry => entry.plugin.id === selectedId.value) ?? null)
+const instanceRows = computed(() => selected.value?.instances.map(item => ({ ...item, script: sourceInstanceMetadata(item.instance), capabilityGroups: sourceCapabilityGroups(item.instance.capabilities), participating: dispatchInstanceParticipates(item, platform.value), unsupported: Boolean(platform.value && !dispatchSupportsPlatform(item.instance, platform.value)) })) ?? [])
+const runtimeNormal = computed(() => entries.value.some(entry => entry.instances.some(item => item.role === 'normal' && !item.inactive)))
 const settingsRequest = new AbortController()
 
 watch(platforms, available => { if (platform.value && !available.includes(platform.value)) platform.value = null })
-watch(hasFilterableDimmed, canFilter => { if (!canFilter) onlyActive.value = false })
+watch(selected, entry => { if (!entry) selectedId.value = null })
 
 onMounted(async () => {
   try { settings.value = (await api<SettingsView>('/settings', { signal: settingsRequest.signal })).settings }
@@ -66,47 +80,48 @@ function toggleCollapsed(role: DispatchLane['role'], tier: number): void { const
 
 interface VisibleCard { entry: DispatchEntry; order: number }
 function visibleCards(group: DispatchTierGroup): VisibleCard[] {
-  const q = query.value
-  const list: VisibleCard[] = []
-  group.entries.forEach((entry, index) => {
-    if (onlyActive.value && !dispatchParticipates(entry, platform.value)) return
-    if (q) {
-      const hay = `${entry.instance.name} ${entry.plugin.name} ${entry.plugin.id}`.toLowerCase()
-      if (!hay.includes(q)) return
-    }
-    list.push({ entry, order: index + 1 })
-  })
-  return list
+  return group.entries.map(entry => ({ entry, order: fallbackOrders.value.get(entry.plugin.id) ?? 0 }))
+    .filter(({ entry }) => dispatchMatches(entry, keyword.value, onlyActive.value, platform.value))
 }
 
 async function focusCard(id: string): Promise<void> {
   await nextTick()
   Array.from(canvas.value?.querySelectorAll<HTMLElement>('[data-dispatch-id]') ?? []).find(card => card.dataset.dispatchId === id)?.focus()
 }
+function openPlugin(entry: DispatchEntry): void { clearDrag(); selectedId.value = entry.plugin.id }
+function enterSettings(entry: DispatchEntry): void { void router.push(pluginDetailPath({ id: entry.plugin.id, kind: 'source' })) }
 function move(entry: DispatchEntry, target: DispatchTarget, keyboard = false): void {
-  if (locked.value || dispatchSameTarget(entry, target)) return
+  if (locked.value || !dispatchCanMove(entry, target)) return
   clearDrag()
   void run(async () => {
-    // 临时覆盖展示位置，不改父组件数据；失败时移除覆盖即可回到服务端位置。
-    pending.value = { id: entry.instance.id, target }
-    if (keyboard) void focusCard(entry.instance.id)
+    // 插件整体乐观移动；每个成功结果立即同步父组件，最终移除覆盖后保留真实的局部结果。
+    pending.value = { id: entry.plugin.id, target }
+    if (keyboard && !selected.value) void focusCard(entry.plugin.id)
     try {
-      const saved = await api<SourceInstance>(`/sources/instances/${encodeURIComponent(entry.instance.id)}`, { method: 'PATCH', body: target })
-      emit('updated', saved)
-      await nextTick()
+      const result = await dispatchSaveMove(entry, target,
+        (instance, body) => api<SourceInstance>(`/sources/instances/${encodeURIComponent(instance.id)}`, { method: 'PATCH', body }),
+        instance => emit('updated', instance))
+      if (result.failures.length) {
+        const failures = result.failures.map(item => ({ ...item, error: asApiError(item.cause) }))
+        const problem = failures.reduce((latest, item) => item.error.retryAt > latest.retryAt ? item.error : latest, failures[0]!.error)
+        const detail = failures.slice(0, 3).map(item => `${item.instance.name || item.instance.id}：${item.error.message}`).join('；')
+        throw new ApiError({ code: problem.code, message: `编排未完全保存：${result.saved} 个实例成功、${failures.length} 个失败。成功更新已保留；${detail}${failures.length > 3 ? '；其余失败实例可重试' : ''}`, retryAfterMs: Math.max(0, problem.retryAt - Date.now()) }, problem.status)
+      }
     } finally {
+      // 等待逐项 updated 的父组件回写，不能让清理覆盖抢在服务端结果之前。
+      await nextTick()
       pending.value = null
-      if (keyboard) await focusCard(entry.instance.id)
+      if (keyboard && !selected.value) await focusCard(entry.plugin.id)
     }
-  }, '调度编排已保存')
+  }, '插件下所有实例的调度编排已保存')
 }
 function startDrag(event: DragEvent, entry: DispatchEntry): void {
-  if (locked.value || !event.dataTransfer) { event.preventDefault(); return }
+  if (locked.value || !entry.instances.length || !event.dataTransfer) { event.preventDefault(); return }
   event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', entry.instance.id)
-  draggingId.value = entry.instance.id
+  event.dataTransfer.setData('text/plain', entry.plugin.id)
+  draggingId.value = entry.plugin.id
 }
-function canDrop(target: DispatchTarget): boolean { return !locked.value && Boolean(dragged.value && !dispatchSameTarget(dragged.value, target)) }
+function canDrop(target: DispatchTarget): boolean { return !locked.value && Boolean(dragged.value && dispatchCanMove(dragged.value, target)) }
 function dragOver(event: DragEvent, target: DispatchTarget): void {
   if (!canDrop(target)) return
   event.preventDefault()
@@ -125,14 +140,13 @@ function drop(event: DragEvent, target: DispatchTarget): void {
 }
 function dropClass(target: DispatchTarget): Record<string, boolean> { return { 'can-drop': canDrop(target), 'is-over': hovered.value === targetKey(target) && canDrop(target) } }
 function tierHint(lane: DispatchLane, group: DispatchTierGroup): string {
-  if (!group.activeCount) return '暂无参与音源'
-  if (group.activeCount === 1) return '单个音源'
-  if (lane.role === 'fallback') return '按 #1 → #N（创建时间 / ID）依次尝试'
-  return settings.value ? `同层并发（最多 ${settings.value.sourceConcurrency} 个）` : '同层同时请求'
+  if (!group.activeCount) return '暂无参与插件'
+  if (lane.role === 'fallback') return '按插件归属排序，实际逐实例依次尝试'
+  return settings.value ? `实例同层并发（最多 ${settings.value.sourceConcurrency} 个）` : '实例同层同时请求'
 }
 function collapsedPreview(group: DispatchTierGroup): string {
-  const names = group.entries.slice(0, 5).map(entry => entry.instance.name || '未命名实例')
-  return group.entries.length > 5 ? `${names.join('、')} 等 ${group.entries.length} 个音源` : names.join('、')
+  const names = group.entries.slice(0, 5).map(entry => entry.plugin.name || entry.plugin.id)
+  return group.entries.length > 5 ? `${names.join('、')} 等 ${group.entries.length} 个插件` : names.join('、')
 }
 </script>
 
@@ -140,7 +154,7 @@ function collapsedPreview(group: DispatchTierGroup): string {
   <section aria-labelledby="source-dispatch-title" class="source-dispatch-section">
     <div class="plugin-section-heading">
       <h2 id="source-dispatch-title">播放调度</h2>
-      <span class="muted tabular">{{ summary.total }} 个音源实例 · 主力 {{ summary.normal }} · 兜底 {{ summary.fallback }}<template v-if="summary.inactive"> · 未参与 {{ summary.inactive }}</template></span>
+      <span class="muted tabular">{{ summary.total }} 个音源插件 · {{ summary.instances }} 个实例 · 主力插件 {{ summary.normal }} · 兜底插件 {{ summary.fallback }}<template v-if="summary.inactive"> · 未参与 {{ summary.inactive }}</template></span>
     </div>
     <n-card :bordered="false" class="dispatch-board" :class="{ 'is-dragging-any': draggingId !== null }">
       <div class="dispatch-board-heading">
@@ -151,7 +165,7 @@ function collapsedPreview(group: DispatchTierGroup): string {
             <router-link to="/admin/settings">调整</router-link>
           </span>
         </div>
-        <span class="dispatch-edit-hint">拖动卡片编排 · 或点「⋯」切换层级与角色</span>
+        <span class="dispatch-edit-hint">点击插件查看音源 · 拖动或点「⋯」统一编排</span>
       </div>
 
       <div class="dispatch-controls">
@@ -163,19 +177,19 @@ function collapsedPreview(group: DispatchTierGroup): string {
             {{ platformName(id) }}<span class="dispatch-filter-count tabular">{{ platformCounts[id] ?? 0 }}</span>
           </button>
         </div>
-        <div v-if="hasFilterableDimmed || summary.total >= 8" class="dispatch-tools">
-          <button v-if="hasFilterableDimmed" type="button" class="dispatch-toggle" :aria-pressed="onlyActive" :class="{ 'is-selected': onlyActive }" @click="onlyActive = !onlyActive">
+        <div class="dispatch-tools">
+          <button type="button" class="dispatch-toggle" :aria-pressed="onlyActive" :class="{ 'is-selected': onlyActive }" @click="onlyActive = !onlyActive">
             仅看参与
           </button>
-          <div v-if="summary.total >= 8" class="dispatch-search-wrap">
-            <input v-model="keyword" type="search" class="dispatch-search" placeholder="筛选音源…" aria-label="按名称筛选调度卡片" />
+          <div class="dispatch-search-wrap">
+            <input v-model="keyword" type="search" class="dispatch-search" placeholder="筛选插件或音源…" aria-label="按插件名称、ID 或音源名称筛选调度卡片" />
             <button v-if="keyword" type="button" class="dispatch-search-clear" aria-label="清空筛选" @click="keyword = ''">×</button>
           </div>
         </div>
       </div>
 
       <p v-if="platform" class="dispatch-filter-note muted">
-        当前高亮支持{{ platformName(platform) }}取链的音源；其他平台音源仍可能在换源阶段使用。
+        当前高亮支持{{ platformName(platform) }}取链的插件；数字为可参与插件数，其他平台音源仍可能在换源阶段使用。
       </p>
 
       <n-alert v-if="preview.warning" type="warning" class="dispatch-alert">{{ preview.warning }}</n-alert>
@@ -205,7 +219,7 @@ function collapsedPreview(group: DispatchTierGroup): string {
             <header class="dispatch-stage-heading">
               <div class="dispatch-stage-heading-main">
                 <h3>主力 · 同层同时请求</h3>
-                <span class="dispatch-lane-count tabular">{{ normalLane.activeCount }} 个参与{{ platform ? `${platformName(platform)}取链` : '调度' }}</span>
+                <span class="dispatch-lane-count tabular">{{ normalLane.activeCount }} 个插件参与{{ platform ? `${platformName(platform)}取链` : '调度' }}</span>
               </div>
               <small class="muted">先匹配歌曲所在平台；同层按并发上限竞速，全部失败才进入下一层</small>
             </header>
@@ -223,7 +237,7 @@ function collapsedPreview(group: DispatchTierGroup): string {
                   <div class="dispatch-tier-heading">
                     <div class="dispatch-tier-title">
                       <span class="dispatch-tier-badge tabular">第 {{ group.tier }} 层</span>
-                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 参与</span>
+                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 插件参与</span>
                       <span class="dispatch-tier-hint muted">{{ tierHint(normalLane, group) }}</span>
                     </div>
                     <button
@@ -242,19 +256,20 @@ function collapsedPreview(group: DispatchTierGroup): string {
                     <div v-if="visibleCards(group).length" class="dispatch-tier-cards">
                       <source-dispatch-card
                         v-for="item in visibleCards(group)"
-                        :key="item.entry.instance.id"
+                        :key="item.entry.plugin.id"
                         :entry="item.entry"
                         :entries="entries"
                         :platform="platform"
                         :locked="locked"
-                        :saving="pending?.id === item.entry.instance.id"
-                        :dragging="draggingId === item.entry.instance.id"
+                        :saving="pending?.id === item.entry.plugin.id"
+                        :dragging="draggingId === item.entry.plugin.id"
+                        @open="openPlugin(item.entry)"
                         @move="move(item.entry, $event, true)"
                         @start-drag="startDrag($event, item.entry)"
                         @end-drag="clearDrag"
                       />
                     </div>
-                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个音源（仍可拖放卡片到此层）。</p>
+                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个插件（仍可拖放卡片到此层）。</p>
                   </template>
                 </div>
 
@@ -286,22 +301,22 @@ function collapsedPreview(group: DispatchTierGroup): string {
         </section>
 
         <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': normalLane.activeCount > 0 && summary.normal > 0 }" aria-hidden="true"></span>
+          <span class="dispatch-connector-mark" :class="{ 'is-active': normalLane.activeCount > 0 && runtimeNormal }" aria-hidden="true"></span>
           <span class="dispatch-connector-label">本平台主力全部失败</span>
         </div>
 
         <!-- ③ 其他平台换源 -->
-        <section class="dispatch-stage-row dispatch-stage-node dispatch-stage-cross" :class="{ 'is-active': summary.normal > 0 }" aria-label="其他平台换源">
+        <section class="dispatch-stage-row dispatch-stage-node dispatch-stage-cross" :class="{ 'is-active': runtimeNormal }" aria-label="其他平台换源">
           <span class="dispatch-stage-marker tabular" aria-hidden="true">3</span>
           <div class="dispatch-node-pill">
             <strong>其他平台换源</strong>
             <span class="muted">搜索其他平台同名歌曲，用主力再试一轮；本平台近期持续失败时，换源会与本平台竞速。</span>
-            <span v-if="!summary.normal" class="dispatch-stage-state muted">暂无可用主力</span>
+            <span v-if="!runtimeNormal" class="dispatch-stage-state muted">暂无可用主力</span>
           </div>
         </section>
 
         <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': summary.normal > 0 && fallbackLane.activeCount > 0 }" aria-hidden="true"></span>
+          <span class="dispatch-connector-mark" :class="{ 'is-active': runtimeNormal && fallbackLane.activeCount > 0 }" aria-hidden="true"></span>
           <span class="dispatch-connector-label">主力与换源均失败</span>
         </div>
 
@@ -312,9 +327,9 @@ function collapsedPreview(group: DispatchTierGroup): string {
             <header class="dispatch-stage-heading">
               <div class="dispatch-stage-heading-main">
                 <h3>兜底 · 逐个依次尝试</h3>
-                <span class="dispatch-lane-count tabular">{{ fallbackLane.activeCount }} 个参与{{ platform ? `${platformName(platform)}取链` : '调度' }}</span>
+                <span class="dispatch-lane-count tabular">{{ fallbackLane.activeCount }} 个插件参与{{ platform ? `${platformName(platform)}取链` : '调度' }}</span>
               </div>
-              <small class="muted">不竞速，每个实例按 #1 → #N 顺位试完整条音质链再轮到下一个</small>
+              <small class="muted">插件顺位仅为概览；实际按实例的角色、层级与创建时间逐个尝试，不竞速</small>
             </header>
 
             <div class="dispatch-lane-groups">
@@ -330,7 +345,7 @@ function collapsedPreview(group: DispatchTierGroup): string {
                   <div class="dispatch-tier-heading">
                     <div class="dispatch-tier-title">
                       <span class="dispatch-tier-badge is-fallback tabular">第 {{ group.tier }} 层</span>
-                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 参与</span>
+                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 插件参与</span>
                       <span class="dispatch-tier-hint muted">{{ tierHint(fallbackLane, group) }}</span>
                     </div>
                     <button
@@ -349,20 +364,21 @@ function collapsedPreview(group: DispatchTierGroup): string {
                     <div v-if="visibleCards(group).length" class="dispatch-tier-cards">
                       <source-dispatch-card
                         v-for="item in visibleCards(group)"
-                        :key="item.entry.instance.id"
+                        :key="item.entry.plugin.id"
                         :entry="item.entry"
                         :entries="entries"
                         :platform="platform"
                         :locked="locked"
-                        :saving="pending?.id === item.entry.instance.id"
-                        :dragging="draggingId === item.entry.instance.id"
+                        :saving="pending?.id === item.entry.plugin.id"
+                        :dragging="draggingId === item.entry.plugin.id"
                         :order="item.order"
+                        @open="openPlugin(item.entry)"
                         @move="move(item.entry, $event, true)"
                         @start-drag="startDrag($event, item.entry)"
                         @end-drag="clearDrag"
                       />
                     </div>
-                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个音源（仍可拖放卡片到此层）。</p>
+                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个插件（仍可拖放卡片到此层）。</p>
                   </template>
                 </div>
 
@@ -416,9 +432,77 @@ function collapsedPreview(group: DispatchTierGroup): string {
         </div>
         <span>{{ busy ? '正在保存编排…' : '修改即时保存 · 拖放仅调整角色与层级，不改变同层内顺序' }}</span>
       </div>
+      <p class="dispatch-strategy-note muted">每张卡片代表一个音源插件，按最靠前参与实例归属；跨层插件的实际调度仍按各实例执行。拖动会统一该插件全部实例，空插件需先配置实例。</p>
       <p v-if="settings?.sourceSelection === 'quality'" class="dispatch-strategy-note muted">
         音质优先：同层先试更高音质音源，取得结果后会短暂等待更高音质；实际结果取决于歌曲与音源可用音质。
       </p>
     </n-card>
+
+    <n-drawer class="dispatch-plugin-drawer" :show="selected !== null" :width="drawerWidth" @update:show="value => { if (!value) selectedId = null }">
+      <n-drawer-content :title="`具体音源 · ${selected?.plugin.name || selected?.plugin.id || ''}`" closable>
+        <div v-if="selected" class="dispatch-board dispatch-detail">
+          <header class="dispatch-detail-header">
+            <div class="dispatch-detail-title">
+              <h3>{{ selected.plugin.name || selected.plugin.id }}</h3>
+              <span class="muted">{{ selected.plugin.version ? `v${selected.plugin.version.replace(/^v/i, '')}` : '版本未知' }}</span>
+            </div>
+            <code class="dispatch-detail-id muted">{{ selected.plugin.id }}</code>
+            <div class="dispatch-detail-tags">
+              <n-tag size="small" :type="statusType(selected.plugin.enabled ? selected.plugin.state : 'disabled')">{{ label(selected.plugin.enabled ? selected.plugin.state : 'disabled') }}</n-tag>
+              <n-tag size="small" :type="selected.role === 'normal' ? 'info' : 'warning'">{{ selected.role === 'normal' ? '主力' : '兜底' }} · 第 {{ selected.tier }} 层</n-tag>
+              <span class="muted">{{ dispatchActiveCount(selected, platform) }} / {{ selected.instances.length }} 个实例参与{{ platform ? platformName(platform) : '调度' }}</span>
+            </div>
+            <p v-if="selected.plugin.description" class="dispatch-detail-description muted">{{ selected.plugin.description }}</p>
+            <n-button size="small" type="primary" secondary @click="enterSettings(selected)">进入插件设置</n-button>
+          </header>
+
+          <error-notice :error="error" />
+          <p v-if="retrySeconds" class="muted" role="status">请在 {{ retrySeconds }} 秒后重试编排。</p>
+          <n-alert v-if="selected.mixed" type="warning" class="dispatch-alert">
+            实例跨层分布，看板归属为最靠前参与实例的位置；实际调度以各实例为准。
+            <n-button size="small" class="dispatch-detail-unify" :loading="pending?.id === selected.plugin.id" :disabled="locked" @click="move(selected, { role: selected.role, tier: selected.tier })">统一所有实例到当前层</n-button>
+          </n-alert>
+          <p v-if="selected.inactive && selected.instances.length" class="dispatch-detail-notice muted">{{ selected.inactive }}</p>
+
+          <div v-if="instanceRows.length" class="dispatch-detail-instances" role="list" aria-label="按调度顺位排序的具体音源实例">
+            <article v-for="(item, index) in instanceRows" :key="item.instance.id" class="source-instance-card dispatch-detail-instance" role="listitem">
+              <header class="source-instance-card-header">
+                <div class="source-instance-card-main">
+                  <div class="dispatch-detail-title">
+                    <span class="dispatch-detail-order tabular">{{ index + 1 }}</span>
+                    <strong class="source-instance-card-title">{{ item.instance.name || '未命名实例' }}</strong>
+                  </div>
+                  <small class="muted">{{ item.script.summary }}</small>
+                  <small v-if="item.script.scriptName" class="muted">脚本：{{ item.script.scriptName }}</small>
+                </div>
+              </header>
+              <div class="dispatch-detail-tags">
+                <n-tag size="small" :type="item.instance.enabled ? 'success' : 'default'">{{ item.instance.enabled ? '已启用' : '已停用' }}</n-tag>
+                <n-tag size="small" :type="statusType(item.instance.state)">{{ label(item.instance.state) }}</n-tag>
+                <n-tag size="small" :type="item.role === 'normal' ? 'info' : 'warning'">{{ item.role === 'normal' ? '主力' : '兜底' }} · 第 {{ item.tier }} 层</n-tag>
+              </div>
+              <p class="dispatch-detail-notice muted">{{ item.inactive || (item.unsupported && platform ? `不支持当前筛选平台：${platformName(platform)}` : item.participating ? '参与当前调度' : '未参与当前调度') }}</p>
+              <p v-if="item.inactive && item.unsupported && platform" class="dispatch-detail-notice muted">不支持当前筛选平台：{{ platformName(platform) }}</p>
+              <p v-if="item.script.description" class="dispatch-detail-description muted">{{ item.script.description }}</p>
+              <p v-if="item.instance.error" class="source-instance-error">{{ item.instance.error }}</p>
+              <div v-if="item.capabilityGroups.length" class="capability-groups" aria-label="支持的平台、音质与能力">
+                <div v-for="group in item.capabilityGroups" :key="group.key" class="capability-group" :class="{ 'is-selected': platform && group.platforms.includes(platform) }">
+                  <span class="capability-platforms">{{ group.platforms.map(id => platformName(id)).join(' · ') }}</span>
+                  <span class="capability-qualities">{{ group.qualities.map(dispatchQualityShort).join(' / ') || '音质未知' }}</span>
+                  <span v-if="group.actions.length" class="capability-actions">{{ group.actions.map(label).join(' / ') }}</span>
+                </div>
+              </div>
+              <p v-else class="source-instance-no-capability muted">未声明支持的平台与能力</p>
+            </article>
+          </div>
+          <n-empty v-else description="尚未配置音源实例" class="dispatch-detail-empty">
+            <template #extra>
+              <p class="muted">{{ selected.plugin.source.instances === 'single' ? '插件就绪后，宿主会自动创建唯一实例。可进入设置检查配置。' : '为这个插件配置具体音源后，即可参与播放调度。' }}</p>
+              <n-button type="primary" @click="enterSettings(selected)">前往配置实例</n-button>
+            </template>
+          </n-empty>
+        </div>
+      </n-drawer-content>
+    </n-drawer>
   </section>
 </template>

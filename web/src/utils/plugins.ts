@@ -81,8 +81,10 @@ export function instanceTier(instance: Partial<Pick<SourceInstance, 'tier'>>): n
   const tier = instance.tier
   return typeof tier === 'number' && Number.isInteger(tier) && tier >= 1 && tier <= dispatchTiers ? tier : 1
 }
-export type DispatchPlugin = Pick<SourcePlugin, 'id' | 'name' | 'enabled' | 'state' | 'source'> & { instances: readonly SourceInstance[] }
-export interface DispatchEntry { plugin: DispatchPlugin; instance: SourceInstance; role: SourceRole; tier: number; inactive: string | null }
+export type DispatchPlugin = Pick<SourcePlugin, 'id' | 'name' | 'enabled' | 'state' | 'source'> & Partial<Pick<SourcePlugin, 'version' | 'description'>> & { instances: readonly SourceInstance[] }
+export interface DispatchTarget { role: SourceRole; tier: number }
+export interface DispatchInstanceEntry extends DispatchTarget { instance: SourceInstance; inactive: string | null }
+export interface DispatchEntry extends DispatchTarget { plugin: DispatchPlugin; instances: DispatchInstanceEntry[]; createdAt: number; mixed: boolean; inactive: string | null }
 /** 不参与取链调度的原因；与宿主候选条件一致：插件与实例均启用且就绪，并声明取链能力。 */
 export function dispatchInactiveReason(plugin: Pick<SourcePlugin, 'enabled' | 'state'>, instance: Pick<SourceInstance, 'enabled' | 'state' | 'capabilities'>): string | null {
   if (!plugin.enabled) return '插件已停用'
@@ -92,15 +94,24 @@ export function dispatchInactiveReason(plugin: Pick<SourcePlugin, 'enabled' | 's
   if (!instance.capabilities.some(capability => capability.actions.includes('musicUrl'))) return '未声明取链能力'
   return null
 }
+function compareIds(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 0 }
+function compareTargets(a: DispatchTarget, b: DispatchTarget): number { return Number(a.role === 'fallback') - Number(b.role === 'fallback') || a.tier - b.tier }
+function compareDispatchInstances(a: DispatchInstanceEntry, b: DispatchInstanceEntry): number {
+  return compareTargets(a, b) || a.instance.createdAt - b.instance.createdAt || compareIds(a.instance.id, b.instance.id)
+}
 function compareDispatchEntries(a: DispatchEntry, b: DispatchEntry): number {
-  return Number(a.role === 'fallback') - Number(b.role === 'fallback') || a.tier - b.tier || a.instance.createdAt - b.instance.createdAt || (a.instance.id < b.instance.id ? -1 : a.instance.id > b.instance.id ? 1 : 0)
+  return compareTargets(a, b) || a.createdAt - b.createdAt || compareIds(a.plugin.id, b.plugin.id)
 }
-/** 主力按层级展示；同层实际先后还受音质与运行时调度影响，兜底则严格按创建时间、ID 排序。 */
+/** 每个插件一张卡片；优先采用最靠前的参与实例，空插件也保留在默认泳道。 */
 export function dispatchEntries(plugins: readonly DispatchPlugin[]): DispatchEntry[] {
-  return plugins.flatMap(plugin => plugin.instances.map(instance => ({ plugin, instance, role: instanceRole(plugin, instance), tier: instanceTier(instance), inactive: dispatchInactiveReason(plugin, instance) })))
-    .sort(compareDispatchEntries)
+  return plugins.map(plugin => {
+    const instances = plugin.instances.map(instance => ({ instance, role: instanceRole(plugin, instance), tier: instanceTier(instance), inactive: dispatchInactiveReason(plugin, instance) })).sort(compareDispatchInstances)
+    const first = instances.find(item => !item.inactive) ?? instances[0]
+    const mixed = new Set(instances.map(item => `${item.role}:${item.tier}`)).size > 1
+    const inactive = !plugin.enabled ? '插件已停用' : plugin.state !== 'ready' ? '插件未就绪' : !instances.length ? '尚未配置实例' : instances.some(item => !item.inactive) ? null : instances.every(item => !item.instance.enabled) ? '全部实例已停用' : instances.some(item => item.instance.enabled && item.instance.state === 'ready') ? '未声明取链能力' : '全部实例已停用 / 未就绪'
+    return { plugin, instances, role: first?.role ?? plugin.source.role, tier: first?.tier ?? 1, createdAt: first?.instance.createdAt ?? Number.POSITIVE_INFINITY, mixed, inactive }
+  }).sort(compareDispatchEntries)
 }
-export interface DispatchTarget { role: SourceRole; tier: number }
 export interface DispatchTierGroup { tier: number; entries: DispatchEntry[]; activeCount: number }
 export interface DispatchLane { role: SourceRole; groups: DispatchTierGroup[]; nextTier: number | null; activeCount: number }
 export interface DispatchMoveOption { key: string; label: string; target: DispatchTarget; current: boolean }
@@ -111,18 +122,23 @@ export function dispatchNextTier(tiers: readonly number[]): number | null {
 export function dispatchSupportsPlatform(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null): boolean {
   return instance.capabilities.some(capability => capability.actions.includes('musicUrl') && (!platform || capability.platform === platform))
 }
-export function dispatchParticipates(entry: DispatchEntry, platform: string | null = null): boolean { return !entry.inactive && dispatchSupportsPlatform(entry.instance, platform) }
+export function dispatchInstanceParticipates(entry: DispatchInstanceEntry, platform: string | null = null): boolean { return !entry.inactive && dispatchSupportsPlatform(entry.instance, platform) }
+export function dispatchParticipates(entry: DispatchEntry, platform: string | null = null): boolean { return entry.instances.some(item => dispatchInstanceParticipates(item, platform)) }
+export function dispatchActiveCount(entry: DispatchEntry, platform: string | null = null): number { return entry.instances.filter(item => dispatchInstanceParticipates(item, platform)).length }
+export function dispatchMatches(entry: DispatchEntry, keyword: string, onlyActive = false, platform: string | null = null): boolean {
+  const query = keyword.trim().toLocaleLowerCase()
+  return (!onlyActive || dispatchParticipates(entry, platform)) && (!query || [entry.plugin.name, entry.plugin.id, ...entry.instances.map(item => item.instance.name)].some(value => value.toLocaleLowerCase().includes(query)))
+}
 export function dispatchPlatforms(entries: readonly DispatchEntry[]): string[] {
   const known = ['wy', 'tx', 'kw', 'kg', 'mg']
-  const platforms = [...new Set(entries.flatMap(entry => entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform)))]
-  return platforms.sort((a, b) => (known.includes(a) ? known.indexOf(a) : known.length) - (known.includes(b) ? known.indexOf(b) : known.length) || (a < b ? -1 : a > b ? 1 : 0))
+  const platforms = [...new Set(entries.flatMap(entry => entry.instances.flatMap(item => item.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform))))]
+  return platforms.sort((a, b) => (known.includes(a) ? known.indexOf(a) : known.length) - (known.includes(b) ? known.indexOf(b) : known.length) || compareIds(a, b))
 }
 export function dispatchPlatformCounts(entries: readonly DispatchEntry[]): Record<string, number> {
+  // 同插件的多个实例声明同一平台时，只计一个参与插件。
   const counts: Record<string, number> = {}
   for (const entry of entries) {
-    if (entry.inactive) continue
-    const supported = new Set(entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform))
-    for (const id of supported) counts[id] = (counts[id] ?? 0) + 1
+    for (const id of dispatchPlatforms([entry])) if (dispatchParticipates(entry, id)) counts[id] = (counts[id] ?? 0) + 1
   }
   return counts
 }
@@ -138,6 +154,11 @@ export function dispatchHighestQualities(instance: Pick<SourceInstance, 'capabil
   const highest = Math.max(0, ...[...declared].map(quality => ranks[quality]))
   return qualityOptions.filter(option => declared.has(option.value) && ranks[option.value] === highest).map(option => option.value)
 }
+export function dispatchPluginHighestQualities(entry: DispatchEntry, platform: string | null = null): Quality[] {
+  const available = entry.instances.filter(item => dispatchInstanceParticipates(item))
+  const instances = available.length ? available : entry.instances
+  return dispatchHighestQualities({ capabilities: instances.flatMap(item => item.instance.capabilities) }, platform)
+}
 export function dispatchLanes(entries: readonly DispatchEntry[], platform: string | null = null): DispatchLane[] {
   return (['normal', 'fallback'] as const).map(role => {
     const lane = entries.filter(entry => entry.role === role).sort(compareDispatchEntries)
@@ -149,32 +170,64 @@ export function dispatchLanes(entries: readonly DispatchEntry[], platform: strin
     return { role, groups, nextTier: dispatchNextTier(tiers), activeCount: groups.reduce((count, group) => count + group.activeCount, 0) }
   })
 }
-export function dispatchSummary(entries: readonly DispatchEntry[]): { total: number; normal: number; fallback: number; inactive: number } {
-  return { total: entries.length, normal: entries.filter(entry => entry.role === 'normal' && !entry.inactive).length, fallback: entries.filter(entry => entry.role === 'fallback' && !entry.inactive).length, inactive: entries.filter(entry => entry.inactive).length }
+export function dispatchSummary(entries: readonly DispatchEntry[]): { total: number; instances: number; normal: number; fallback: number; inactive: number } {
+  return { total: entries.length, instances: entries.reduce((count, entry) => count + entry.instances.length, 0), normal: entries.filter(entry => entry.role === 'normal' && dispatchParticipates(entry)).length, fallback: entries.filter(entry => entry.role === 'fallback' && dispatchParticipates(entry)).length, inactive: entries.filter(entry => !dispatchParticipates(entry)).length }
 }
 export function dispatchSameTarget(entry: DispatchTarget, target: DispatchTarget): boolean { return entry.role === target.role && entry.tier === target.tier }
-export function dispatchMoveOptions(entries: readonly DispatchEntry[], entry: DispatchEntry): DispatchMoveOption[] {
-  const tiers = [...new Set(entries.filter(item => item.role === entry.role).map(item => item.tier))].sort((a, b) => a - b)
-  const next = dispatchNextTier(tiers)
-  if (next !== null) tiers.push(next)
-  const targets: DispatchTarget[] = [...tiers.map(tier => ({ role: entry.role, tier })), { role: entry.role === 'normal' ? 'fallback' : 'normal', tier: entry.tier }]
-  return targets.map(target => ({ key: `${target.role}:${target.tier}`, label: target.role === entry.role ? `移到第 ${target.tier} 层` : target.role === 'normal' ? '改为主力' : '改为兜底', target, current: dispatchSameTarget(entry, target) }))
+export function dispatchMoveInstances(entry: DispatchEntry, target: DispatchTarget): SourceInstance[] {
+  return entry.instances.filter(item => !dispatchSameTarget(item, target)).map(item => item.instance)
+}
+export function dispatchCanMove(entry: DispatchEntry, target: DispatchTarget): boolean { return entry.instances.some(item => !dispatchSameTarget(item, target)) }
+export function dispatchMoveOptions(_entries: readonly DispatchEntry[], entry: DispatchEntry): DispatchMoveOption[] {
+  if (!entry.instances.length) return []
+  // 九层全部可达，包含跨泳道的任意层；混合卡片的当前层也是有效统一目标。
+  return ([entry.role, entry.role === 'normal' ? 'fallback' : 'normal'] as SourceRole[]).flatMap(role =>
+    Array.from({ length: dispatchTiers }, (_, index) => {
+      const target = { role, tier: index + 1 }
+      const current = !dispatchCanMove(entry, target)
+      const label = entry.mixed && dispatchSameTarget(entry, target) ? '统一到当前层' : `移到${role === 'normal' ? '主力' : '兜底'} · 第 ${target.tier} 层`
+      return { key: `${role}:${target.tier}`, label, target, current }
+    }))
 }
 export function dispatchWithMove(entries: readonly DispatchEntry[], move: { id: string; target: DispatchTarget } | null): DispatchEntry[] {
   if (!move) return [...entries]
-  return entries.map(entry => entry.instance.id === move.id ? { ...entry, ...move.target } : entry).sort(compareDispatchEntries)
+  return dispatchEntries(entries.map(entry => entry.plugin.id === move.id ? { ...entry.plugin, instances: entry.plugin.instances.map(instance => ({ ...instance, ...move.target })) } : entry.plugin))
+}
+/** 最多三个请求并发；每个成功结果立即回写，失败不会中断其他实例或回滚成功项。 */
+export async function dispatchSaveMove(entry: DispatchEntry, target: DispatchTarget, save: (instance: SourceInstance, target: DispatchTarget) => Promise<SourceInstance>, updated: (instance: SourceInstance) => void): Promise<{ saved: number; failures: { instance: SourceInstance; cause: unknown }[] }> {
+  const instances = dispatchMoveInstances(entry, target)
+  const failures: { instance: SourceInstance; cause: unknown }[] = []
+  let next = 0; let saved = 0
+  await Promise.all(Array.from({ length: Math.min(3, instances.length) }, async () => {
+    while (next < instances.length) {
+      const instance = instances[next++]!
+      try { const result = await save(instance, target); updated(result); saved++ }
+      catch (cause) { failures.push({ instance, cause }) }
+    }
+  }))
+  return { saved, failures }
 }
 export function dispatchPreview(entries: readonly DispatchEntry[]): { text: string; warning: string | null } {
-  const active = entries.filter(entry => !entry.inactive)
-  const normal = active.filter(entry => entry.role === 'normal')
-  const fallback = active.filter(entry => entry.role === 'fallback')
+  // 预览按真实实例的角色与层级计算，不能把混合插件的归属误当成实际调度。
+  const active = entries.flatMap(entry => entry.instances.filter(item => !item.inactive).map(item => ({ ...item, plugin: entry.plugin }))).sort(compareDispatchInstances)
+  const normal = active.filter(item => item.role === 'normal')
+  const fallback = active.filter(item => item.role === 'fallback')
   const steps: string[] = []
-  for (const tier of [...new Set(normal.map(entry => entry.tier))].sort((a, b) => a - b)) {
-    const names = normal.filter(entry => entry.tier === tier).map(entry => entry.instance.name)
-    steps.push(`第 ${tier} 层${names.length > 1 ? '（同时请求）' : ''}：${names.join('、')}`)
+  const names = (items: typeof active): string[] => {
+    const groups: { id: string; name: string; count: number }[] = []
+    for (const item of items) {
+      const previous = groups[groups.length - 1]
+      if (previous?.id === item.plugin.id) previous.count++
+      else groups.push({ id: item.plugin.id, name: item.plugin.name || item.plugin.id, count: 1 })
+    }
+    return groups.map(group => `${group.name}（${group.count} 个实例）`)
+  }
+  for (const tier of [...new Set(normal.map(item => item.tier))].sort((a, b) => a - b)) {
+    const items = normal.filter(item => item.tier === tier)
+    steps.push(`第 ${tier} 层${items.length > 1 ? '（同时请求）' : ''}：${names(items).join('、')}`)
   }
   if (normal.length) steps.push('其他平台换源')
-  if (fallback.length) steps.push(`兜底${fallback.length > 1 ? '（依次尝试）' : ''}：${fallback.map(entry => entry.instance.name).join('、')}`)
+  if (fallback.length) steps.push(`兜底${fallback.length > 1 ? '（依次尝试）' : ''}：${names(fallback).join('、')}`)
   const warning = !active.length ? '当前没有可参与取链的音源实例，播放将无法取得音频。' : !normal.length ? '没有可用的主力音源，播放只会依次尝试兜底音源。' : null
   return { text: steps.join(' → '), warning }
 }
