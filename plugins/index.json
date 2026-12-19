@@ -6,35 +6,75 @@
       "kind": "source",
       "name": "洛雪音源",
       "description": "在隔离的 QuickJS 环境中运行洛雪音源脚本",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/lx-0.1.0.tar.gz",
+          "sha256": "165fa5f366bfc515c56fd27f72375fd79454a0d394be433977dd889a10a3c89a",
+          "size": 7081544
+        }
+      ]
     },
     {
       "id": "chksz",
       "kind": "source",
       "name": "ChKSz 音源",
       "description": "全部普通音源失败后，通过 ChKSz API 为网易云、QQ 音乐和酷狗取播放地址",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/chksz-0.1.0.tar.gz",
+          "sha256": "ffbe1ed92743e985e1f2eaf8aa138c6b94c82252f6511cbc180b9640aee54aea",
+          "size": 4404195
+        }
+      ]
     },
     {
       "id": "musicsdk",
       "kind": "platform",
       "name": "洛雪五平台元数据",
       "description": "隔离运行洛雪 musicSdk，提供网易云、QQ 音乐、酷我、酷狗和咪咕元数据",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/musicsdk-0.1.0.tar.gz",
+          "sha256": "13d4982ebb098072e0229d1352dd4e0a1c3a6f76bcd435c326e6b637d4bac3fe",
+          "size": 7370399
+        }
+      ]
     },
     {
       "id": "subsonic",
       "kind": "service",
       "name": "Subsonic / OpenSubsonic",
       "description": "将 Subsonic 与 OpenSubsonic 客户端请求转换为宿主能力调用",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/subsonic-0.1.0.tar.gz",
+          "sha256": "27f60a71a5d2a9a1672f89423f1c599ad8da87c023f655e025cd3d572b21adef",
+          "size": 5331741
+        }
+      ]
     },
     {
       "id": "fnmusic",
       "kind": "service",
       "name": "飞牛音乐",
       "description": "将飞牛音乐客户端协议适配到宿主曲库、用户和媒体交付能力",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/fnmusic-0.1.0.tar.gz",
+          "sha256": "f0b25b85b335d00ba9030df0abb39b5b8dae22b66b9ce4fd6f6aae16fc7f3869",
+          "size": 6060773
+        }
+      ]
     }
   ]
 }
