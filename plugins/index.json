@@ -13,6 +13,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/lx-0.1.0.tar.gz",
           "sha256": "165fa5f366bfc515c56fd27f72375fd79454a0d394be433977dd889a10a3c89a",
           "size": 7081544
+        },
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/lx-0.1.1.tar.gz",
+          "sha256": "c8b8566d0ed2fbe4105e5692da574be4e1d8ece401c9ecdeacf2a4d11ec2b018",
+          "size": 7080703
         }
       ]
     },
@@ -28,6 +35,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/chksz-0.1.0.tar.gz",
           "sha256": "ffbe1ed92743e985e1f2eaf8aa138c6b94c82252f6511cbc180b9640aee54aea",
           "size": 4404195
+        },
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/chksz-0.1.1.tar.gz",
+          "sha256": "c1bf6728a202e3a4e856933d43591951cfcf2c7cf1cdd94785dc06b3e8ee9b92",
+          "size": 4404173
         }
       ]
     },
@@ -37,7 +51,15 @@
       "name": "Meting 音源",
       "description": "通过可配置的 Meting API 为网易云、QQ 音乐、酷狗和酷我提供播放、歌词与封面地址",
       "homepage": "https://github.com/metowolf/Meting-API",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/meting-0.1.1.tar.gz",
+          "sha256": "e856358ce10b20708b56fd8f47e3c398135dbfc04c6e8e7ce10c1af403fde4b4",
+          "size": 4467677
+        }
+      ]
     },
     {
       "id": "musicsdk",
@@ -51,6 +73,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/musicsdk-0.1.0.tar.gz",
           "sha256": "13d4982ebb098072e0229d1352dd4e0a1c3a6f76bcd435c326e6b637d4bac3fe",
           "size": 7370399
+        },
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/musicsdk-0.1.1.tar.gz",
+          "sha256": "c832ad247cb5c0242d8bc701a1b6b876640a69d1151c1589f087f66abe43c77d",
+          "size": 7370470
         }
       ]
     },
@@ -66,6 +95,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/subsonic-0.1.0.tar.gz",
           "sha256": "27f60a71a5d2a9a1672f89423f1c599ad8da87c023f655e025cd3d572b21adef",
           "size": 5331741
+        },
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/subsonic-0.1.1.tar.gz",
+          "sha256": "5e68d55891b0ec951efbd86759bae566b7270a7e2e9b6b1d12235d7e7412aa1a",
+          "size": 5331725
         }
       ]
     },
@@ -81,6 +117,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/fnmusic-0.1.0.tar.gz",
           "sha256": "f0b25b85b335d00ba9030df0abb39b5b8dae22b66b9ce4fd6f6aae16fc7f3869",
           "size": 6060773
+        },
+        {
+          "version": "0.1.1",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/fnmusic-0.1.1.tar.gz",
+          "sha256": "398d6bf7161beb6f77be9db5f88b16632858b6f6d051f02c4e7a51cabe5eb47d",
+          "size": 6061090
         }
       ]
     }
