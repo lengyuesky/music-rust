@@ -21,7 +21,8 @@ const PLATFORM: &str = "fixture-catalog-platform";
 const SERVICE: &str = "fixture-catalog-service";
 
 fn stage(dir: &Path, manifest: &str, binary: &str) -> Result<()> {
-    let manifest: Manifest = serde_json::from_str(manifest)?;
+    let mut manifest: Manifest = serde_json::from_str(manifest)?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
     manifest.validate()?;
     let target = match env::consts::ARCH {
         "x86_64" => LINUX_AMD64,

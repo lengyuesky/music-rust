@@ -109,8 +109,10 @@ async fn repository() -> Result<Repository> {
             packaged(root.path(), &name, service.clone(), binary).await?,
         );
     }
-    let source: Manifest = serde_json::from_str(include_str!("../source/plugin.json"))?;
-    let platform: Manifest = serde_json::from_str(include_str!("../platform/plugin.json"))?;
+    let mut source: Manifest = serde_json::from_str(include_str!("../source/plugin.json"))?;
+    source.version = env!("CARGO_PKG_VERSION").into();
+    let mut platform: Manifest = serde_json::from_str(include_str!("../platform/plugin.json"))?;
+    platform.version = env!("CARGO_PKG_VERSION").into();
     files.insert(
         "source.tar.gz".into(),
         packaged(
@@ -144,8 +146,8 @@ async fn repository() -> Result<Repository> {
         .collect();
     let index = json!({"index": 1, "plugins": [
         {"id": SERVICE, "name": "服务示例", "kind": "service", "description": "本地真实包", "versions": versions},
-        {"id": PLATFORM, "name": "平台示例", "kind": "platform", "description": "本地真实包", "versions": [version("platform.tar.gz", "0.1.0")]},
-        {"id": SOURCE, "name": "音源示例", "kind": "source", "description": "本地真实包", "versions": [version("source.tar.gz", "0.1.0")]}
+        {"id": PLATFORM, "name": "平台示例", "kind": "platform", "description": "本地真实包", "versions": [version("platform.tar.gz", env!("CARGO_PKG_VERSION"))]},
+        {"id": SOURCE, "name": "音源示例", "kind": "source", "description": "本地真实包", "versions": [version("source.tar.gz", env!("CARGO_PKG_VERSION"))]}
     ]});
     let mut bad_hash = index.clone();
     bad_hash["plugins"][0]["versions"][0]["sha256"] = json!("0".repeat(64));
@@ -528,6 +530,7 @@ async fn source_rollback(single: bool) -> Result<()> {
     let directory = tempfile::tempdir_in("/tmp")?;
     let packages = tempfile::tempdir_in("/tmp")?;
     let mut manifest: Manifest = serde_json::from_str(include_str!("../source/plugin.json"))?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
     let source = manifest.source.as_mut().context("夹具缺少音源清单")?;
     source.instances = if single {
         lxsc_proto::InstanceMode::Single
@@ -596,7 +599,7 @@ async fn source_rollback(single: bool) -> Result<()> {
         ensure!(failed["error"]["message"].as_str().is_some_and(|text| text.contains("回滚")), "握手失败没有执行热回滚");
         let restored = configured_sources(&http, &base, &cookie, &ids).await?;
         ensure!(host.supervisor().generation(SOURCE) != previous_generation, "回滚后未重启旧音源进程");
-        ensure!(host.supervisor().manifest(SOURCE).context("回滚丢失监管清单")?.version == "0.1.0", "未恢复旧清单");
+        ensure!(host.supervisor().manifest(SOURCE).context("回滚丢失监管清单")?.version == env!("CARGO_PKG_VERSION"), "未恢复旧清单");
         while let Ok(event) = events.try_recv() { ensure!(event.state != PluginState::Removed, "失败回滚误发 Removed"); }
         for id in &ids {
             let old = before["items"][0]["instances"].as_array().unwrap().iter().find(|item| item["id"] == *id).unwrap();

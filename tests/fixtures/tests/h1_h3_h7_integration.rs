@@ -31,7 +31,8 @@ const CATALOG_SERVICE: &str = "fixture-catalog-service";
 const COVER_SERVICE: &str = "fixture-cover-service";
 
 fn stage(data_dir: &Path, raw: &str, binary: &str) -> Result<()> {
-    let manifest: Manifest = serde_json::from_str(raw)?;
+    let mut manifest: Manifest = serde_json::from_str(raw)?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
     manifest.validate()?;
     let target = match env::consts::ARCH {
         "x86_64" => LINUX_AMD64,

@@ -34,6 +34,7 @@ fn config(directory: &Path) -> Config {
 
 fn stage(directory: &Path, raw: &str, binary: &str, secret: bool) -> Result<Manifest> {
     let mut manifest: Manifest = serde_json::from_str(raw)?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
     if secret {
         manifest.settings[0].field_type = lxsc_proto::FieldType::Secret;
     }

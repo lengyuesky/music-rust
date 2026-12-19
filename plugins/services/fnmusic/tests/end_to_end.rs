@@ -71,7 +71,7 @@ impl Fixture {
             .prefix("fne2e-")
             .tempdir_in("/tmp")?;
         let platform: Manifest = serde_json::from_value(json!({
-            "id":PLATFORM,"name":"飞牛离线测试平台","description":"真实飞牛测试的本地确定性元数据平台","version":"0.1.0","kind":"platform","protocol":1,
+            "id":PLATFORM,"name":"飞牛离线测试平台","description":"真实飞牛测试的本地确定性元数据平台","version":env!("CARGO_PKG_VERSION"),"kind":"platform","protocol":1,
             "entry":{"linux-amd64":"bin/platform","linux-arm64":"bin/platform"},"settings":[],
             "platform":{"platforms":[{"id":"fa","name":"飞牛离线平台","capabilities":[
                 "track","search.tracks","search.artists","search.albums","artist","artist.albums","album","lyric"]}]}
@@ -90,7 +90,7 @@ impl Fixture {
             stage(
                 directory.path(),
                 serde_json::from_value(json!({
-                    "id":SOURCE,"name":"飞牛本地音源","description":"返回离线回归音频地址","version":"0.1.0","kind":"source","protocol":1,
+                    "id":SOURCE,"name":"飞牛本地音源","description":"返回离线回归音频地址","version":env!("CARGO_PKG_VERSION"),"kind":"source","protocol":1,
                     "entry":{"linux-amd64":"bin/source","linux-arm64":"bin/source"},"settings":[],
                     "source":{"role":"normal","instances":"multiple","instance":{"payload":null,"fields":[{"key":"url","label":"本地音频","type":"string","required":true}]}}
                 }))?,

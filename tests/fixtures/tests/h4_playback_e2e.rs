@@ -145,7 +145,8 @@ async fn upstream() -> Result<Upstream> {
 }
 
 fn stage(data: &Path, raw: Value, binary: &str) -> Result<()> {
-    let manifest: Manifest = serde_json::from_value(raw)?;
+    let mut manifest: Manifest = serde_json::from_value(raw)?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
     manifest.validate()?;
     let target = match env::consts::ARCH {
         "x86_64" => LINUX_AMD64,

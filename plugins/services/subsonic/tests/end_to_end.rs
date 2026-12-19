@@ -44,20 +44,21 @@ const PLATFORM: &str = "subsonic-test-platform";
 const SOURCE: &str = "subsonic-test-source";
 const LISTENER_PASSWORD: &str = "listener-密码-123456";
 const PLATFORM_MANIFEST: &str = r#"{
-  "id":"subsonic-test-platform","name":"Subsonic 本地测试平台","version":"0.1.0","kind":"platform","protocol":1,
+  "id":"subsonic-test-platform","name":"Subsonic 本地测试平台","version":"__CARGO_PKG_VERSION__","kind":"platform","protocol":1,
   "description":"固定本地元数据，不访问公网",
   "entry":{"linux-amd64":"bin/linux-amd64/subsonic-test-platform","linux-arm64":"bin/linux-arm64/subsonic-test-platform"},
   "settings":[],"platform":{"platforms":[{"id":"sx","name":"本地测试","capabilities":["search.tracks","search.artists","search.albums","track","artist","artist.albums","album","boards","lyric"]}]}
 }"#;
 const SOURCE_MANIFEST: &str = r#"{
-  "id":"subsonic-test-source","name":"Subsonic 本地测试音源","version":"0.1.0","kind":"source","protocol":1,
+  "id":"subsonic-test-source","name":"Subsonic 本地测试音源","version":"__CARGO_PKG_VERSION__","kind":"source","protocol":1,
   "description":"返回本地测试服务器的音频地址",
   "entry":{"linux-amd64":"bin/linux-amd64/subsonic-test-platform","linux-arm64":"bin/linux-arm64/subsonic-test-platform"},
   "settings":[],"source":{"role":"normal","instances":"multiple","instance":{"payload":null,"fields":[{"key":"url","label":"本地音频地址","type":"string","required":true}]}}
 }"#;
 
 fn stage(directory: &Path, raw: &str, binary: &str) -> Result<()> {
-    let manifest: Manifest = serde_json::from_str(raw)?;
+    let manifest: Manifest =
+        serde_json::from_str(&raw.replace("__CARGO_PKG_VERSION__", env!("CARGO_PKG_VERSION")))?;
     manifest.validate()?;
     let target = if cfg!(target_arch = "aarch64") {
         LINUX_ARM64

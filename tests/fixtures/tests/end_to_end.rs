@@ -63,6 +63,7 @@ const SERVICE: Fixture = Fixture {
 impl Fixture {
     fn stage(&self, data_dir: &Path, alternate_id: Option<&str>) -> Result<()> {
         let mut manifest: Manifest = serde_json::from_str(self.json)?;
+        manifest.version = env!("CARGO_PKG_VERSION").into();
         if let Some(id) = alternate_id {
             manifest.id = id.into();
         }
@@ -113,9 +114,17 @@ async fn command_result(mut command: Command, purpose: &str) -> Result<()> {
 async fn stage_packaged_source(data_dir: &Path) -> Result<()> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"));
     let archive = data_dir.join("fixture-source.tar.gz");
+    let source_dir = data_dir.join("fixture-source-package");
+    fs::create_dir_all(&source_dir)?;
+    let mut manifest: Manifest = serde_json::from_str(include_str!("../source/plugin.json"))?;
+    manifest.version = env!("CARGO_PKG_VERSION").into();
+    fs::write(
+        source_dir.join("plugin.json"),
+        serde_json::to_vec(&manifest)?,
+    )?;
     let mut package = Command::new(fixtures.join("../../scripts/package-plugin"));
     package
-        .arg(fixtures.join("source"))
+        .arg(&source_dir)
         .arg(env!("CARGO_BIN_EXE_fixture-source"))
         .arg(&archive)
         .arg(target());
