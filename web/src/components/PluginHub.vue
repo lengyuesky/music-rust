@@ -7,7 +7,7 @@ import type { IndexPlugin, IndexView, Plugin, SourceInstance, SourcePlugin } fro
 import { auth } from '../state/auth'
 import { useTask } from '../state/tasks'
 import { label, size } from '../utils/format'
-import { compatibleVersions, installablePlugins, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginDetailPath, pluginStatus, pluginSummary, type PluginCategory } from '../utils/plugins'
+import { compatibleVersions, installablePlugins, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginDetailPath, pluginSummary, type PluginCategory } from '../utils/plugins'
 import PageHeading from './PageHeading.vue'
 import ErrorNotice from './ErrorNotice.vue'
 import Glyph from './Glyph.vue'
@@ -42,11 +42,7 @@ const otherCategoryPlugin = ref<Plugin | null>(null)
 let installedRevision = 0
 let summaryRevision = 0
 const isSources = computed(() => props.category === 'sources')
-// 以已安装目录为全集；概览尚未返回实例的插件也必须可见，生命周期状态采用目录最新值。
-const sourcePlugins = computed<SourcePlugin[]>(() => plugins.value.filter(plugin => plugin.kind === 'source' && plugin.source).map(plugin => ({
-  id: plugin.id, name: plugin.name, version: plugin.version, description: plugin.description,
-  enabled: plugin.enabled, state: pluginStatus(plugin), source: plugin.source!, instances: sources.value.get(plugin.id)?.instances ?? [],
-})))
+const sourcePlugins = computed(() => [...sources.value.values()])
 const installed = computed(() => plugins.value.filter(plugin => matchesCategory(plugin.kind, props.category)))
 const available = computed(() => installablePlugins(index.value?.plugins ?? [], props.category, plugins.value))
 const heading = computed(() => isSources.value ? { title: '音源与元数据插件', description: '在这里安装、启停、升级与卸载插件；点击卡片进入插件自己的音源实例与参数设置。' } : { title: '客户端服务插件', description: '在这里管理插件的安装与运行；点击卡片进入插件自己的挂载路径、接入地址与参数设置。' })
@@ -90,17 +86,12 @@ function updatePlugin(plugin: Plugin): void {
   auth.installedCount = plugins.value.length
 }
 function updateInstance(instance: SourceInstance): void {
-  // 每个成功实例都推进修订号，批量移动部分失败时成功项也不能被旧 GET 覆盖。
   summaryRevision++
-  const plugin = sources.value.get(instance.pluginId) ?? sourcePlugins.value.find(item => item.id === instance.pluginId)
-  if (!plugin || !plugins.value.some(item => item.id === instance.pluginId)) return
-  const instances = [...plugin.instances]
-  const index = instances.findIndex(item => item.id === instance.id)
-  if (index < 0) instances.push(instance); else instances[index] = instance
-  sources.value.set(plugin.id, { ...plugin, instances })
+  const plugin = sources.value.get(instance.pluginId)
+  if (plugin) sources.value.set(plugin.id, { ...plugin, instances: plugin.instances.map(item => item.id === instance.id ? instance : item) })
 }
 function removePlugin(id: string): void {
-  installedRevision++; summaryRevision++
+  installedRevision++
   plugins.value = plugins.value.filter(plugin => plugin.id !== id); sources.value.delete(id)
   auth.installedCount = plugins.value.length
   const item = index.value?.plugins.find(plugin => plugin.id === id)

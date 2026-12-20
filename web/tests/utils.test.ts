@@ -1,11 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { activeLyric, combineLyrics, parseLrc } from '../src/utils/lrc'
 import { coverTier, coverUrl, returnTarget, safeExternalUrl, serviceUrls, streamUrl } from '../src/utils/urls'
 import { fieldDraft, isSecretSet, serializeFields, validateFields } from '../src/utils/fields'
 import { shouldCheckPayloadUpdate } from '../src/utils/files'
 import { addListeningInterval, beijingDay } from '../src/utils/progress'
 import { settingDefaults, settingGroups } from '../src/settings'
-import { compatibleVersions, dispatchActiveCount, dispatchCanMove, dispatchEntries, dispatchHighestQualities, dispatchInstanceParticipates, dispatchLanes, dispatchMatches, dispatchMoveInstances, dispatchMoveOptions, dispatchNextTier, dispatchParticipates, dispatchPlatformCounts, dispatchPlatforms, dispatchPluginHighestQualities, dispatchPreview, dispatchQualityShort, dispatchSameTarget, dispatchSaveMove, dispatchSummary, dispatchWithMove, instanceRole, instanceTier, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
+import { compatibleVersions, dispatchEntries, dispatchHighestQualities, dispatchLanes, dispatchMoveOptions, dispatchNextTier, dispatchParticipates, dispatchPlatformCounts, dispatchPlatforms, dispatchPreview, dispatchQualityShort, dispatchSameTarget, dispatchSummary, instanceRole, instanceTier, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
 import { label, platformName, playlistOptionLabel } from '../src/utils/format'
 import type { FieldSpec, FieldValue, IndexPlugin, Playlist, PluginKind, SourceInstance, SourceManifest } from '../src/types'
 
@@ -215,7 +215,7 @@ describe('音源播放调度预览', () => {
   function source(id: string, name: string, createdAt: number, patch: Partial<SourceInstance> = {}): SourceInstance {
     return { id, pluginId: 'lx', name, enabled: true, payloadBytes: null, fields: {}, fingerprint: 'f', meta: {}, capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['320k'] }], state: 'ready', error: null, url: null, autoUpdate: false, lastCheckedAt: null, updateResult: null, updateError: null, retryAt: null, nextCheckAt: null, createdAt, updatedAt: createdAt, ...patch }
   }
-  function plugin(id: string, role: 'normal' | 'fallback', instances: SourceInstance[], patch: { enabled?: boolean; state?: string; name?: string } = {}) {
+  function plugin(id: string, role: 'normal' | 'fallback', instances: SourceInstance[], patch: { enabled?: boolean; state?: string } = {}) {
     return { id, name: id, enabled: true, state: 'ready', source: { ...sourceManifest, role }, instances: instances.map(instance => ({ ...instance, pluginId: id })), ...patch }
   }
   it('字段缺失或非法时按插件默认角色与第 1 层处理', () => {
@@ -230,18 +230,16 @@ describe('音源播放调度预览', () => {
       plugin('lx', 'normal', [source('c', 'C', 3, { tier: 2 }), source('b', 'B', 2), source('a', 'A', 1)]),
       plugin('chksz', 'fallback', [source('k', 'ChKSz', 0)]),
     ])
-    expect(entries.map(entry => entry.plugin.id)).toEqual(['lx', 'chksz'])
-    expect(entries[0]).toMatchObject({ role: 'normal', tier: 1, mixed: true, createdAt: 1 })
-    expect(entries[0]!.instances.map(item => item.instance.id)).toEqual(['a', 'b', 'c'])
-    expect(dispatchPreview(entries)).toEqual({ text: '第 1 层（同时请求）：lx（2 个实例） → 第 2 层：lx（1 个实例） → 其他平台换源 → 兜底：chksz（1 个实例）', warning: null })
+    expect(entries.map(entry => entry.instance.id)).toEqual(['a', 'b', 'c', 'k'])
+    expect(dispatchPreview(entries)).toEqual({ text: '第 1 层（同时请求）：A、B → 第 2 层：C → 其他平台换源 → 兜底：ChKSz', warning: null })
   })
   it('角色覆盖生效，兜底按层级再按创建时间依次尝试', () => {
     const entries = dispatchEntries([
       plugin('lx', 'normal', [source('a', 'A', 1), source('b', 'B', 2, { role: 'fallback', tier: 3 }), source('d', 'D', 4, { role: 'fallback', tier: 3 })]),
       plugin('chksz', 'fallback', [source('k', 'ChKSz', 5, { role: 'fallback', tier: 2 }), source('m', 'M', 0, { role: 'normal', tier: 4 })]),
     ])
-    expect(entries.map(entry => `${entry.role}:${entry.plugin.id}`)).toEqual(['normal:lx', 'normal:chksz'])
-    expect(dispatchPreview(entries).text).toBe('第 1 层：lx（1 个实例） → 第 4 层：chksz（1 个实例） → 其他平台换源 → 兜底（依次尝试）：chksz（1 个实例）、lx（2 个实例）')
+    expect(entries.map(entry => `${entry.role}:${entry.instance.id}`)).toEqual(['normal:a', 'normal:m', 'fallback:k', 'fallback:b', 'fallback:d'])
+    expect(dispatchPreview(entries).text).toBe('第 1 层：A → 第 4 层：M → 其他平台换源 → 兜底（依次尝试）：ChKSz、B、D')
   })
   it('停用、未就绪、插件不可用或无取链能力的实例不进入预览', () => {
     const entries = dispatchEntries([
@@ -249,172 +247,44 @@ describe('音源播放调度预览', () => {
       plugin('stopped', 'normal', [source('s', '插件停用', 5)], { enabled: false }),
       plugin('starting', 'normal', [source('t', '插件启动中', 6)], { state: 'starting' }),
     ])
-    expect(entries.flatMap(entry => entry.instances.map(item => item.inactive))).toEqual([null, '实例已停用', '实例未就绪', '未声明取链能力', '插件已停用', '插件未就绪'])
-    expect(dispatchPreview(entries).text).toBe('第 1 层：lx（1 个实例） → 其他平台换源')
+    expect(entries.map(entry => entry.inactive)).toEqual([null, '实例已停用', '实例未就绪', '未声明取链能力', '插件已停用', '插件未就绪'])
+    expect(dispatchPreview(entries).text).toBe('第 1 层：A → 其他平台换源')
   })
   it('按角色和层级生成泳道，平台视角只高亮声明取链能力的实例', () => {
     const entries = dispatchEntries([plugin('lx', 'normal', [source('a', '网易云音源', 2), source('b', 'QQ 音乐音源', 1, { capabilities: [{ platform: 'tx', actions: ['musicUrl'], qualities: ['flac', 'flac24bit'] }] }), source('off', '停用实例', 3, { enabled: false })]), plugin('chksz', 'fallback', [source('k', '兜底', 0, { role: 'fallback', tier: 2, capabilities: [{ platform: 'mg', actions: ['musicUrl'], qualities: ['320k'] }] })])])
     const lanes = dispatchLanes(entries, 'wy')
     expect(lanes.map(lane => ({ role: lane.role, tiers: lane.groups.map(group => [group.tier, group.entries.length, group.activeCount]), nextTier: lane.nextTier, activeCount: lane.activeCount }))).toEqual([
-      { role: 'normal', tiers: [[1, 1, 1]], nextTier: 2, activeCount: 1 },
+      { role: 'normal', tiers: [[1, 3, 1]], nextTier: 2, activeCount: 1 },
       { role: 'fallback', tiers: [[2, 1, 0]], nextTier: 3, activeCount: 0 },
     ])
     expect(dispatchPlatforms(entries)).toEqual(['wy', 'tx', 'mg'])
-    const entry = entries.find(item => item.plugin.id === 'lx')!
-    expect(dispatchParticipates(entry, 'wy')).toBe(true)
-    expect(dispatchActiveCount(entry, 'wy')).toBe(1)
-    expect(dispatchInstanceParticipates(entry.instances.find(item => item.instance.id === 'b')!, 'wy')).toBe(false)
-    expect(dispatchInstanceParticipates(entry.instances.find(item => item.instance.id === 'off')!, 'wy')).toBe(false)
-    expect(dispatchHighestQualities(entry.instances.find(item => item.instance.id === 'b')!.instance)).toEqual(['flac24bit'])
-    expect(dispatchPluginHighestQualities(entry)).toEqual(['flac24bit'])
-    expect(dispatchPluginHighestQualities(entry, 'wy')).toEqual(['320k'])
+    expect(dispatchParticipates(entries.find(entry => entry.instance.id === 'a')!, 'wy')).toBe(true)
+    expect(dispatchParticipates(entries.find(entry => entry.instance.id === 'b')!, 'wy')).toBe(false)
+    expect(dispatchParticipates(entries.find(entry => entry.instance.id === 'off')!, 'wy')).toBe(false)
+    expect(dispatchHighestQualities(entries.find(entry => entry.instance.id === 'b')!.instance)).toEqual(['flac24bit'])
     const multiPlatform = source('multi', '双平台音源', 0, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['320k'] }, { platform: 'tx', actions: ['musicUrl'], qualities: ['master'] }] })
     expect(dispatchHighestQualities(multiPlatform, 'wy')).toEqual(['320k'])
     expect(dispatchHighestQualities(multiPlatform, 'tx')).toEqual(['master'])
-    expect(dispatchSummary(entries)).toEqual({ total: 2, instances: 4, normal: 1, fallback: 1, inactive: 0 })
+    expect(dispatchSummary(entries)).toEqual({ total: 4, normal: 2, fallback: 1, inactive: 1 })
   })
   it('新层最多为第九层，菜单目标准确区分当前项和跨角色操作', () => {
     expect(dispatchNextTier([])).toBe(1)
     expect(dispatchNextTier([1, 4])).toBe(5)
     expect(dispatchNextTier([1, 9])).toBeNull()
     const entries = dispatchEntries([plugin('lx', 'normal', [source('a', '主力', 1, { tier: 2 })]), plugin('chksz', 'fallback', [source('k', '兜底', 0, { tier: 1 })])])
-    const entry = entries.find(item => item.plugin.id === 'lx')!
-    const moves = dispatchMoveOptions(entries, entry)
-    expect(moves).toHaveLength(18)
-    expect(moves.filter(option => option.current).map(option => option.target)).toEqual([{ role: 'normal', tier: 2 }])
-    expect(moves.find(option => option.key === 'fallback:9')).toMatchObject({ label: '移到兜底 · 第 9 层', current: false, target: { role: 'fallback', tier: 9 } })
-    expect(moves.find(option => option.key === 'normal:1')?.current).toBe(false)
+    const entry = entries.find(item => item.instance.id === 'a')!
+    expect(dispatchMoveOptions(entries, entry).map(option => [option.label, option.current, option.target])).toEqual([
+      ['移到第 2 层', true, { role: 'normal', tier: 2 }], ['移到第 3 层', false, { role: 'normal', tier: 3 }], ['改为兜底', false, { role: 'fallback', tier: 2 }],
+    ])
     expect(dispatchSameTarget(entry, { role: 'normal', tier: 2 })).toBe(true)
     expect(dispatchSameTarget(entry, { role: 'fallback', tier: 2 })).toBe(false)
   })
   it('同层实例以创建时间和 ID 稳定排序，特殊音质共用最高档', () => {
     const entries = dispatchEntries([plugin('lx', 'normal', [source('z', '较晚 ID', 3, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['atmos', 'dolby'] }] }), source('a', '先创建', 1), source('b', '同时间按 ID', 1)])])
-    expect(entries[0]!.instances.map(item => item.instance.id)).toEqual(['a', 'b', 'z'])
-    expect(dispatchHighestQualities(entries[0]!.instances[2]!.instance)).toEqual(['atmos', 'dolby'])
+    expect(entries.map(entry => entry.instance.id)).toEqual(['a', 'b', 'z'])
+    expect(dispatchHighestQualities(entries[2]!.instance)).toEqual(['atmos', 'dolby'])
   })
-  it('归属优先参与实例，不受停用实例或平台筛选影响', () => {
-    const entries = dispatchEntries([plugin('lx', 'normal', [
-      source('off', '停用主力', 0, { enabled: false }),
-      source('fallback', '可用兜底', 1, { role: 'fallback', tier: 3 }),
-      source('normal', '可用主力', 4, { tier: 8 }),
-    ])])
-    expect(entries[0]).toMatchObject({ role: 'normal', tier: 8, createdAt: 4, mixed: true })
-    expect(dispatchLanes(entries, 'tx')[0]!.groups[0]!.tier).toBe(8)
-    const inactive = dispatchEntries([plugin('off', 'fallback', [source('later', '兜底', 0, { role: 'fallback', tier: 1 }), source('first', '主力', 9, { role: 'normal', tier: 9 })], { enabled: false })])[0]!
-    expect(inactive).toMatchObject({ role: 'normal', tier: 9, createdAt: 9, mixed: true, inactive: '插件已停用' })
-  })
-  it('没有实例的插件也显示，但不能拖动或移动', () => {
-    const entries = dispatchEntries([plugin('empty', 'fallback', [])])
-    const entry = entries[0]!
-    expect(entry).toMatchObject({ role: 'fallback', tier: 1, mixed: false, inactive: '尚未配置实例' })
-    expect(dispatchParticipates(entry)).toBe(false)
-    expect(dispatchCanMove(entry, { role: 'normal', tier: 2 })).toBe(false)
-    expect(dispatchMoveOptions(entries, entry)).toEqual([])
-    expect(dispatchPluginHighestQualities(entry)).toEqual([])
-    expect(dispatchSummary(entries)).toEqual({ total: 1, instances: 0, normal: 0, fallback: 0, inactive: 1 })
-  })
-  it('插件同层按最靠前参与实例创建时间、插件 ID 稳定排序', () => {
-    const entries = dispatchEntries([
-      plugin('z', 'fallback', [source('a', '兜底', 1)]),
-      plugin('b', 'normal', [source('a', '同时间', 2)]),
-      plugin('a', 'normal', [source('z', '同时间', 2)]),
-      plugin('first', 'normal', [source('later', '后创建', 8), source('first', '先创建', 1)]),
-      plugin('empty', 'normal', []),
-      plugin('tier2', 'normal', [source('a', '第二层', 0, { tier: 2 })]),
-    ])
-    expect(entries.map(entry => entry.plugin.id)).toEqual(['first', 'a', 'b', 'empty', 'tier2', 'z'])
-    expect(entries.find(entry => entry.plugin.id === 'first')?.mixed).toBe(false)
-    expect(dispatchLanes(entries)[0]!.groups.map(group => group.tier)).toEqual([1, 2])
-  })
-  it('区分插件不可用、所有实例停用、未就绪和没有取链能力', () => {
-    const entries = dispatchEntries([
-      plugin('off', 'normal', [source('off', '停用', 0, { enabled: false })]),
-      plugin('waiting', 'normal', [source('wait', '等待', 0, { state: 'waiting_plugin' })]),
-      plugin('meta', 'normal', [source('meta', '仅歌词', 0, { capabilities: [{ platform: 'wy', actions: ['lyric'], qualities: [] }] })]),
-      plugin('starting', 'normal', [], { state: 'starting' }),
-    ])
-    expect(Object.fromEntries(entries.map(entry => [entry.plugin.id, entry.inactive]))).toEqual({ off: '全部实例已停用', waiting: '全部实例已停用 / 未就绪', meta: '未声明取链能力', starting: '插件未就绪' })
-  })
-  it('按插件名、ID、下属实例名搜索，并结合当前平台参与筛选', () => {
-    const entries = dispatchEntries([plugin('LX', 'normal', [source('a', '网易云自建音源', 0)], { name: '洛雪插件' }), plugin('off', 'normal', [source('off', '停用音源', 1, { enabled: false })])])
-    const entry = entries[0]!
-    for (const query of ['洛雪', ' lx ', '网易云', '']) expect(dispatchMatches(entry, query)).toBe(true)
-    expect(dispatchMatches(entry, '不存在')).toBe(false)
-    expect(dispatchMatches(entry, '', true, 'wy')).toBe(true)
-    expect(dispatchMatches(entry, '', true, 'tx')).toBe(false)
-    expect(dispatchMatches(entries[1]!, '', true)).toBe(false)
-    expect(dispatchMatches(entries[1]!, '停用')).toBe(true)
-  })
-  it('平台计数按插件去重，停用实例不提高参与数', () => {
-    const entries = dispatchEntries([plugin('lx', 'normal', [source('a', 'A', 1), source('b', 'B', 2), source('off', '停用 QQ', 3, { enabled: false, capabilities: [{ platform: 'tx', actions: ['musicUrl'], qualities: ['master'] }] })])])
-    expect(dispatchPlatformCounts(entries)).toEqual({ wy: 1 })
-    expect(dispatchPlatforms(entries)).toEqual(['wy', 'tx'])
-    expect(dispatchActiveCount(entries[0]!)).toBe(2)
-  })
-  it('最高音质优先可用实例，无可用实例时保留全部声明', () => {
-    const plugins = [plugin('lx', 'normal', [source('a', '普通', 1), source('off', '停用母带', 2, { enabled: false, capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['master'] }] })])]
-    expect(dispatchPluginHighestQualities(dispatchEntries(plugins)[0]!)).toEqual(['320k'])
-    expect(dispatchPluginHighestQualities(dispatchEntries([{ ...plugins[0]!, enabled: false }])[0]!)).toEqual(['master'])
-  })
-  it('混合状态允许统一到当前层，只更新目标不一致的实例', () => {
-    const entries = dispatchEntries([plugin('lx', 'normal', [source('a', '已在目标', 1), source('b', '其他层', 2, { tier: 2 }), source('c', '停用兜底', 3, { enabled: false, role: 'fallback', tier: 3 })])])
-    const entry = entries[0]!; const target = { role: 'normal' as const, tier: 1 }
-    expect(dispatchSameTarget(entry, target)).toBe(true)
-    expect(dispatchCanMove(entry, target)).toBe(true)
-    expect(dispatchMoveInstances(entry, target).map(instance => instance.id)).toEqual(['b', 'c'])
-    expect(dispatchMoveOptions(entries, entry).find(option => option.key === 'normal:1')).toMatchObject({ label: '统一到当前层', current: false })
-  })
-  it('乐观移动以插件 ID 统一全部实例，不修改原始数据或其他插件', () => {
-    const plugins = [plugin('lx', 'normal', [source('a', '主力', 1), source('b', '跨层', 2, { tier: 2 })]), plugin('other', 'normal', [source('c', '不动', 3)])]
-    const entries = dispatchEntries(plugins)
-    const moved = dispatchWithMove(entries, { id: 'lx', target: { role: 'fallback', tier: 9 } })
-    expect(moved.map(entry => entry.plugin.id)).toEqual(['other', 'lx'])
-    expect(moved[1]).toMatchObject({ role: 'fallback', tier: 9, mixed: false })
-    expect(moved[1]!.instances.every(item => item.role === 'fallback' && item.tier === 9)).toBe(true)
-    expect(entries[0]).toMatchObject({ role: 'normal', tier: 1, mixed: true })
-    expect(plugins[0]!.instances[1]!.tier).toBe(2)
-    expect(dispatchWithMove(entries, null)).toEqual(entries)
-  })
-  it('批量保存立即通知成功结果，局部失败后重试仅提交未达目标的实例', async () => {
-    const installed = plugin('lx', 'normal', [source('a', '成功', 1), source('b', '失败', 2), source('c', '已在目标', 3, { role: 'fallback', tier: 2 })])
-    const target = { role: 'fallback' as const, tier: 2 }
-    let rejectSecond!: (cause: Error) => void
-    const waiting = new Promise<SourceInstance>((_resolve, reject) => { rejectSecond = reject })
-    const save = vi.fn((instance: SourceInstance) => instance.id === 'b' ? waiting : Promise.resolve({ ...instance, ...target }))
-    const updated = vi.fn((instance: SourceInstance) => { installed.instances = installed.instances.map(item => item.id === instance.id ? instance : item) })
-    const task = dispatchSaveMove(dispatchEntries([installed])[0]!, target, save, updated)
-    await Promise.resolve(); await Promise.resolve()
-    expect(updated).toHaveBeenCalledTimes(1)
-    expect(updated.mock.calls[0]![0].id).toBe('a')
-    rejectSecond(new Error('保存失败'))
-    const result = await task
-    expect(result.saved).toBe(1)
-    expect(result.failures.map(item => item.instance.id)).toEqual(['b'])
-    expect(save).toHaveBeenCalledTimes(2)
-    const current = dispatchEntries([installed])[0]!
-    expect(current.mixed).toBe(true)
-    expect(dispatchMoveInstances(current, target).map(instance => instance.id)).toEqual(['b'])
-    const retry = vi.fn(async (instance: SourceInstance) => ({ ...instance, ...target }))
-    expect(await dispatchSaveMove(current, target, retry, updated)).toEqual({ saved: 1, failures: [] })
-    expect(dispatchEntries([installed])[0]!.mixed).toBe(false)
-  })
-  it('批量保存限制为三个并发请求，全部失败也收集每个结果', async () => {
-    const entry = dispatchEntries([plugin('lx', 'normal', Array.from({ length: 8 }, (_, index) => source(`i${index}`, '实例', index)))])[0]!
-    let running = 0; let maximum = 0
-    const save = vi.fn(async () => { running++; maximum = Math.max(maximum, running); await Promise.resolve(); running--; throw new Error('失败') })
-    const updated = vi.fn()
-    const result = await dispatchSaveMove(entry, { role: 'fallback', tier: 9 }, save, updated)
-    expect(maximum).toBe(3)
-    expect(save).toHaveBeenCalledTimes(8)
-    expect(updated).not.toHaveBeenCalled()
-    expect(result.saved).toBe(0)
-    expect(result.failures).toHaveLength(8)
-  })
-  it('预览对空看板、仅兜底和空插件名称给出准确提示', () => {
-    expect(dispatchPreview(dispatchEntries([plugin('empty', 'normal', [])]))).toEqual({ text: '', warning: '当前没有可参与取链的音源实例，播放将无法取得音频。' })
-    expect(dispatchPreview(dispatchEntries([plugin('fallback', 'fallback', [source('k', '兜底', 0)], { name: '' })]))).toEqual({ text: '兜底：fallback（1 个实例）', warning: '没有可用的主力音源，播放只会依次尝试兜底音源。' })
-  })
-  it('统计各平台可用插件数并缩写音质徽标', () => {
+  it('统计各平台可用实例数并缩写音质徽标', () => {
     const entries = dispatchEntries([
       plugin('lx', 'normal', [
         source('a', 'A', 1, { capabilities: [{ platform: 'wy', actions: ['musicUrl'], qualities: ['flac'] }, { platform: 'tx', actions: ['musicUrl'], qualities: ['master'] }] }),
