@@ -18,7 +18,7 @@ use super::{
 use crate::{
     db::{PlaybackEvent, SourceView, now_ms},
     settings::SourceSelection,
-    sources::Candidate,
+    sources::{Candidate, HealthTier},
 };
 
 #[derive(Clone)]
@@ -538,17 +538,26 @@ impl Playback {
                 }
             }
         }
-        // 稳定排序：先按管理员层级，quality 模式层内再按可请求的最高档；其余保持评分顺序。
+        // 健康等级先于虚标高音质；同健康组再比较音质、评分与创建顺序。
         let quality = options.selection == SourceSelection::Quality;
-        lanes.sort_by_key(|lane| {
-            (
-                lane.candidate.tier,
-                std::cmp::Reverse(if quality {
-                    lane.qualities.front().map_or(0, |q| q.rank())
-                } else {
-                    0
-                }),
-            )
+        lanes.sort_by(|a, b| {
+            a.candidate
+                .tier
+                .cmp(&b.candidate.tier)
+                .then_with(|| a.candidate.health.cmp(&b.candidate.health))
+                .then_with(|| {
+                    if quality {
+                        b.qualities
+                            .front()
+                            .map_or(0, |q| q.rank())
+                            .cmp(&a.qualities.front().map_or(0, |q| q.rank()))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| b.candidate.score.total_cmp(&a.candidate.score))
+                .then_with(|| a.candidate.created_at.cmp(&b.candidate.created_at))
+                .then_with(|| a.candidate.id.cmp(&b.candidate.id))
         });
         lanes.into()
     }
@@ -570,12 +579,44 @@ impl Playback {
         let mut refreshed = false;
         // 当前层级：同层车道并列竞速，本层在途车道全部结束且无成功后才启动更高层。
         let mut tier = None;
+        let concurrency = options.concurrency.max(1);
+        let initial_batch = concurrency.min(2);
+        let mut launch_budget = initial_batch;
+        let mut hedge_deadline = None;
+        let mut hedge_delay = Duration::from_millis(400);
+        let mut explore = false;
         loop {
-            while best.is_none() && active.len() < options.concurrency.max(1) {
+            if active.is_empty() && best.is_none() && !pending.is_empty() {
+                launch_budget = initial_batch;
+                hedge_deadline = None;
+                explore = false;
+                let next_tier = pending.front().unwrap().candidate.tier;
+                let delays: Vec<_> = pending
+                    .iter()
+                    .take_while(|lane| lane.candidate.tier == next_tier)
+                    .filter(|lane| lane.candidate.health == HealthTier::Healthy)
+                    .map(|lane| lane.candidate.hedge_delay.as_millis() as u64)
+                    .collect();
+                hedge_delay = Duration::from_millis(if delays.is_empty() {
+                    400
+                } else {
+                    (delays.iter().sum::<u64>() / delays.len() as u64).clamp(300, 800)
+                });
+            }
+            while best.is_none() && active.len() < concurrency && launch_budget > 0 {
                 let Some(next) = pending.front().map(|lane| lane.candidate.tier) else {
                     break;
                 };
                 if !active.is_empty() && tier != Some(next) {
+                    break;
+                }
+                if !explore
+                    && pending.front().unwrap().candidate.health != HealthTier::Healthy
+                    && ranks
+                        .values()
+                        .any(|(_, health)| *health == HealthTier::Healthy)
+                {
+                    // 首波不让降级/半开源抢占健康源；失败耗尽或对冲到期才探索。
                     break;
                 }
                 let mut lane = pending.pop_front().expect("队首车道刚刚确认存在");
@@ -611,7 +652,8 @@ impl Playback {
                 }
                 let quality = lane.qualities.pop_front().expect("候选音质链非空");
                 let id = format!("{}:{}", lane.candidate.id, lane.track.host_id());
-                ranks.insert(id, quality.rank());
+                ranks.insert(id, (quality.rank(), lane.candidate.health));
+                launch_budget -= 1;
                 active.push(Box::pin(async move {
                     let result = self.attempt(&lane, quality, options, key, events).await;
                     (lane, quality, result)
@@ -619,13 +661,18 @@ impl Playback {
             }
             if let Some(selected) = &best
                 && (options.selection == SourceSelection::Speed
-                    || ranks.values().all(|rank| *rank <= selected.quality.rank()))
+                    || ranks
+                        .values()
+                        .all(|(rank, _)| *rank <= selected.quality.rank()))
             {
                 return Ok(best.take().unwrap());
             }
             if active.is_empty() {
                 if let Some(selected) = best {
                     return Ok(selected);
+                }
+                if !pending.is_empty() {
+                    continue;
                 }
                 if !refreshed && !refresh.is_empty() {
                     pending = std::mem::take(&mut refresh);
@@ -639,8 +686,29 @@ impl Playback {
                 }
                 return Err(failure);
             }
+            let can_hedge = best.is_none()
+                && active.len() < concurrency
+                && pending
+                    .front()
+                    .is_some_and(|lane| Some(lane.candidate.tier) == tier);
+            if can_hedge {
+                hedge_deadline.get_or_insert_with(|| Instant::now() + hedge_delay);
+            } else {
+                hedge_deadline = None;
+            }
             let value = if let Some(deadline) = grace {
-                tokio::select! {value=active.next()=>value,()=sleep_until(deadline)=>return Ok(best.expect("音质等待窗口只有成功后才存在"))}
+                tokio::select! {biased; value=active.next()=>value,()=sleep_until(deadline)=>return Ok(best.expect("音质等待窗口只有成功后才存在"))}
+            } else if let Some(deadline) = hedge_deadline {
+                tokio::select! {
+                    biased;
+                    value=active.next()=>value,
+                    ()=sleep_until(deadline)=>{
+                        launch_budget = initial_batch;
+                        explore = true;
+                        hedge_deadline = None;
+                        continue;
+                    }
+                }
             } else {
                 active.next().await
             };
@@ -673,6 +741,8 @@ impl Playback {
                         });
                     }
                     failure.merge(miss.failure);
+                    launch_budget = launch_budget.saturating_add(1).min(initial_batch);
+                    hedge_deadline = None;
                     if best.is_none() {
                         if miss.refresh && !refreshed {
                             let mut retry = lane.clone();
@@ -680,7 +750,11 @@ impl Playback {
                             refresh.push_back(retry);
                         }
                         if !miss.stop && !lane.qualities.is_empty() {
-                            pending.push_front(lane);
+                            let index = pending
+                                .iter()
+                                .rposition(|next| next.candidate.tier == lane.candidate.tier)
+                                .map_or(0, |index| index + 1);
+                            pending.insert(index, lane);
                         }
                     }
                 }

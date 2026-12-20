@@ -116,6 +116,9 @@ fn candidate() -> Candidate {
         fingerprint: "content-v1".into(),
         role: lxsc_proto::SourceRole::Normal,
         tier: 1,
+        health: crate::sources::HealthTier::Healthy,
+        score: 0.0,
+        hedge_delay: Duration::from_millis(400),
         capabilities: vec![],
         created_at: 1,
     }

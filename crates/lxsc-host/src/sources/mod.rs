@@ -50,7 +50,7 @@ use crate::{
     secret::{SecretBox, decrypt_fields, encrypt_fields, random_token, redact_fields},
 };
 use backend::{Backend, PluginBackend, PluginView};
-pub(crate) use schedule::ScheduleStatus;
+pub(crate) use schedule::{HealthTier, ScheduleStatus};
 use schedule::{Outcome, Scheduler};
 pub(crate) use statistics::CallStatistics;
 pub(crate) use statistics::text as statistics_text;
@@ -231,6 +231,9 @@ pub(crate) struct Candidate {
     pub fingerprint: String,
     pub role: SourceRole,
     pub tier: u8,
+    pub health: HealthTier,
+    pub score: f64,
+    pub hedge_delay: Duration,
     pub capabilities: Vec<InstanceCapability>,
     pub created_at: i64,
 }
@@ -278,6 +281,28 @@ struct Loaded {
 
 #[derive(Clone)]
 pub(crate) struct Sources(Arc<Services>);
+
+/// 占用覆盖取链、音质校验与探测；取消/本机失败也必须释放半开试探。
+pub(crate) struct ScheduleCallGuard {
+    sources: Sources,
+    id: String,
+    platform: String,
+    action: String,
+    token: Option<u64>,
+}
+impl Drop for ScheduleCallGuard {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            self.sources.0.scheduler.lock().unwrap().release(
+                &self.id,
+                &self.platform,
+                &self.action,
+                token,
+            );
+        }
+    }
+}
+
 struct Services {
     db: Db,
     secret_box: SecretBox,

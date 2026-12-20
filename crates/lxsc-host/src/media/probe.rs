@@ -57,6 +57,10 @@ impl ProbeError {
             Self::Status { .. } => "upstream_status",
         }
     }
+    /// 新取链的端到端失败归因不等同于是否能确认曲目不存在；超时/网络也须罚源。
+    pub(crate) fn source_failure(&self) -> bool {
+        !matches!(self, Self::DecoderUnavailable | Self::Busy)
+    }
     pub(crate) fn definite(&self) -> bool {
         !matches!(
             self,

@@ -1,17 +1,30 @@
-//! 调度口径沿用 Go：音源×平台×动作的评分，固定失败批次、冷却与取链暂停互不混淆。
+//! 音源×平台×动作的衰减评分、固定失败批次、分层断路与半开自愈。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) const SAMPLE_WINDOW: usize = 20;
-pub(crate) const SAMPLE_TTL: i64 = 10 * 60 * 1000;
+pub(crate) const SAMPLE_WINDOW: usize = 32;
+pub(crate) const SAMPLE_TTL: i64 = 7 * 24 * 60 * 60 * 1000;
+const HALF_LIFE_MS: i64 = 12 * 60 * 60 * 1000;
+const PRIOR_WEIGHT: f64 = 1.0;
 pub(crate) const FAIL_GRACE: i64 = 5000;
 pub(crate) const BASE_COOLDOWN: i64 = 30_000;
-pub(crate) const MAX_COOLDOWN: i64 = 300_000;
+pub(crate) const MAX_COOLDOWN: i64 = 30 * 60 * 1000;
+pub(crate) const QUARANTINE_MAX: i64 = 6 * 60 * 60 * 1000;
+const QUARANTINE_DELAYS: [i64; 5] = [300_000, 900_000, 2_700_000, 7_200_000, QUARANTINE_MAX];
 const SILENCE_THRESHOLD: u32 = 2;
-const SILENCE_BASE: i64 = 120_000;
-const SILENCE_MAX: i64 = 30 * 60 * 1000;
+const RATE_LIMIT_MAX: u64 = 300_000;
+
+type Key = (String, String, String);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HealthTier {
+    #[default]
+    Healthy,
+    Degraded,
+    HalfOpen,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -39,6 +52,10 @@ struct KeyState {
     silent: u32,
     #[serde(default)]
     last_silent: i64,
+    #[serde(default)]
+    quarantine_steps: u32,
+    #[serde(default)]
+    recovered_at: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,7 +77,10 @@ struct Persisted {
 #[derive(Default)]
 pub(crate) struct Scheduler {
     fingerprints: BTreeMap<String, String>,
-    states: BTreeMap<(String, String, String), KeyState>,
+    states: BTreeMap<Key, KeyState>,
+    // 运行态占用不持久化；代次避免取消的旧请求释放新探针。
+    probes: BTreeMap<Key, u64>,
+    next_probe: u64,
     dirty: BTreeSet<String>,
 }
 
@@ -83,33 +103,92 @@ pub(crate) struct ScheduleStatus {
 
 impl KeyState {
     fn prune(&mut self, now: i64) {
-        let latest = self.samples.back().map_or(self.last_fail, |s| s.at);
         self.samples
             .retain(|s| s.at > 0 && s.at <= now && now - s.at <= SAMPLE_TTL);
-        if latest > 0 && (latest > now || now - latest > SAMPLE_TTL) {
+        if self.last_fail > 0 && (self.last_fail > now || now - self.last_fail > SAMPLE_TTL) {
             self.consecutive = 0;
             self.last_fail = 0;
             self.cooldown = 0;
         }
     }
 
-    fn score(&self) -> f64 {
-        if self.samples.is_empty() {
-            return 0.0;
+    fn decay(sample: &Sample, now: i64) -> f64 {
+        0.5_f64.powf(now.saturating_sub(sample.at).max(0) as f64 / HALF_LIFE_MS as f64)
+    }
+
+    fn score(&self, now: i64) -> f64 {
+        let mut weight = PRIOR_WEIGHT;
+        let mut total = 0.0;
+        let mut latency_weight = 0.0;
+        let mut latency_total = 0.0;
+        for sample in &self.samples {
+            let decay = Self::decay(sample, now);
+            weight += decay;
+            total += sample.weight * decay;
+            if sample.weight > 0.0 && sample.ms >= 0 {
+                latency_weight += decay;
+                latency_total += sample.ms as f64 * decay;
+            }
         }
-        let average =
-            self.samples.iter().map(|s| s.weight).sum::<f64>() / self.samples.len() as f64;
-        let times: Vec<_> = self
+        let latency = if latency_weight > 0.0 {
+            (latency_total / latency_weight / 10_000.0).min(0.35)
+                // 样本淡出时延迟惩罚也淡出，避免几天前的成功留下永久负分。
+                * latency_weight
+                / (PRIOR_WEIGHT + latency_weight)
+        } else {
+            0.0
+        };
+        (total / weight - latency).clamp(-1.0, 1.0)
+    }
+
+    fn health(&self, now: i64) -> HealthTier {
+        if self.retry_until > 0 && now >= self.retry_until {
+            return HealthTier::HalfOpen;
+        }
+        // 半开成功后的健康分层使用新基线，但长期评分与诊断仍保留全部七天样本。
+        let mut count = 0;
+        let mut effective = 0.0;
+        let mut successes = 0.0;
+        let mut total = 0.0;
+        for sample in self.samples.iter().filter(|s| s.at >= self.recovered_at) {
+            count += 1;
+            let decay = Self::decay(sample, now);
+            effective += decay;
+            total += sample.weight * decay;
+            if sample.weight > 0.0 {
+                successes += decay;
+            }
+        }
+        if now < self.retry_until
+            || now < self.cooldown
+            || (count >= 3
+                && effective >= 2.0
+                && (successes / effective < 0.35 || total / (PRIOR_WEIGHT + effective) < -0.3))
+        {
+            HealthTier::Degraded
+        } else {
+            HealthTier::Healthy
+        }
+    }
+
+    fn quarantine(&mut self, now: i64) {
+        let index = (self.quarantine_steps as usize).min(QUARANTINE_DELAYS.len() - 1);
+        self.retry_until = now.saturating_add(QUARANTINE_DELAYS[index]);
+        self.quarantine_steps = self.quarantine_steps.saturating_add(1).min(5);
+    }
+
+    fn p50(&self) -> i64 {
+        let mut times: Vec<_> = self
             .samples
             .iter()
             .filter(|s| s.weight > 0.0 && s.ms >= 0)
+            .map(|s| s.ms)
             .collect();
-        let latency = if times.is_empty() {
-            0.0
-        } else {
-            times.iter().map(|s| s.ms as f64).sum::<f64>() / times.len() as f64 / 10_000.0
-        };
-        average - latency.min(0.25)
+        times.sort_unstable();
+        times
+            .get(times.len().div_ceil(2).saturating_sub(1))
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -134,6 +213,7 @@ impl Scheduler {
 
     pub(crate) fn reset(&mut self, id: &str) {
         self.states.retain(|(source, _, _), _| source != id);
+        self.probes.retain(|(source, _, _), _| source != id);
         self.dirty.insert(id.to_owned());
     }
 
@@ -143,16 +223,47 @@ impl Scheduler {
             .is_some_and(|old| old == fingerprint)
     }
 
-    pub(crate) fn can_call(&self, id: &str, platform: &str, now: i64) -> bool {
-        self.states
-            .get(&(id.into(), platform.into(), "musicUrl".into()))
-            .is_none_or(|s| now >= s.retry_until)
+    pub(crate) fn can_call(&self, id: &str, platform: &str, action: &str, now: i64) -> bool {
+        let key = (id.into(), platform.into(), action.into());
+        self.states.get(&key).is_none_or(|s| now >= s.retry_until)
+            && !self.probes.contains_key(&key)
     }
 
+    /// 仅半开请求需要互斥；健康请求保持原有并发能力。
+    pub(crate) fn acquire(
+        &mut self,
+        id: &str,
+        platform: &str,
+        action: &str,
+        now: i64,
+    ) -> Result<Option<u64>, ()> {
+        if !self.can_call(id, platform, action, now) {
+            return Err(());
+        }
+        let key = (id.into(), platform.into(), action.into());
+        if self.states.get(&key).is_some_and(|s| s.retry_until > 0) {
+            self.next_probe = self.next_probe.wrapping_add(1);
+            let token = self.next_probe;
+            self.probes.insert(key, token);
+            Ok(Some(token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn release(&mut self, id: &str, platform: &str, action: &str, token: u64) {
+        let key = (id.into(), platform.into(), action.into());
+        if self.probes.get(&key) == Some(&token) {
+            self.probes.remove(&key);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn backoff(
         &mut self,
         id: &str,
         platform: &str,
+        action: &str,
         fingerprint: &str,
         delay: u64,
         now: i64,
@@ -162,11 +273,11 @@ impl Scheduler {
         }
         let state = self
             .states
-            .entry((id.into(), platform.into(), "musicUrl".into()))
+            .entry((id.into(), platform.into(), action.into()))
             .or_default();
         state.retry_until = state
             .retry_until
-            .max(now.saturating_add(delay.clamp(1000, MAX_COOLDOWN as u64) as i64));
+            .max(now.saturating_add(delay.clamp(1000, RATE_LIMIT_MAX) as i64));
         self.dirty.insert(id.into());
     }
 
@@ -174,6 +285,7 @@ impl Scheduler {
         &mut self,
         id: &str,
         platform: &str,
+        action: &str,
         fingerprint: &str,
         responded: bool,
         now: i64,
@@ -183,7 +295,7 @@ impl Scheduler {
         }
         let state = self
             .states
-            .entry((id.into(), platform.into(), "musicUrl".into()))
+            .entry((id.into(), platform.into(), action.into()))
             .or_default();
         if responded {
             state.silent = 0;
@@ -191,10 +303,8 @@ impl Scheduler {
         } else if state.last_silent == 0 || now - state.last_silent >= FAIL_GRACE {
             state.silent = state.silent.saturating_add(1);
             state.last_silent = now;
-            if state.silent >= SILENCE_THRESHOLD {
-                let delay =
-                    (SILENCE_BASE << (state.silent - SILENCE_THRESHOLD).min(10)).min(SILENCE_MAX);
-                state.retry_until = state.retry_until.max(now.saturating_add(delay));
+            if state.silent >= SILENCE_THRESHOLD && now >= state.retry_until {
+                state.quarantine(now);
             }
         }
         self.dirty.insert(id.into());
@@ -215,31 +325,42 @@ impl Scheduler {
         if outcome == Outcome::Ignore || !self.current(id, fingerprint) {
             return;
         }
-        let state = self
-            .states
-            .entry((id.into(), platform.into(), action.into()))
-            .or_default();
+        let key = (id.into(), platform.into(), action.into());
+        let probing = self.probes.contains_key(&key);
+        let state = self.states.entry(key).or_default();
         state.prune(now);
+        // 探测中的 429 可能已延长 retry_until，仍须按已占用的半开试探结算。
+        let half_open = probing || (state.retry_until > 0 && now >= state.retry_until);
         let mut sample = Sample {
             at: now,
             weight: 1.0,
             ms,
         };
         if outcome == Outcome::Success {
+            if half_open {
+                state.recovered_at = now;
+            }
             state.consecutive = 0;
             state.last_fail = 0;
             state.cooldown = 0;
+            state.retry_until = 0;
+            state.quarantine_steps = 0;
+            state.silent = 0;
+            state.last_silent = 0;
             if downgraded {
-                sample.weight = 0.9;
+                sample.weight = 0.85;
             }
         } else {
-            if state.last_fail == 0 || now - state.last_fail >= FAIL_GRACE {
+            if half_open || state.last_fail == 0 || now - state.last_fail >= FAIL_GRACE {
                 state.consecutive = state.consecutive.saturating_add(1);
                 state.last_fail = now;
                 if state.consecutive >= 2 {
                     state.cooldown = now.saturating_add(
                         (BASE_COOLDOWN << (state.consecutive - 2).min(20)).min(MAX_COOLDOWN),
                     );
+                }
+                if half_open || (state.consecutive >= 4 && now >= state.retry_until) {
+                    state.quarantine(now);
                 }
             }
             sample.weight = -1.0;
@@ -252,15 +373,37 @@ impl Scheduler {
         self.dirty.insert(id.into());
     }
 
-    pub(crate) fn rank(&mut self, id: &str, platform: &str, action: &str, now: i64) -> (f64, bool) {
+    pub(crate) fn rank(
+        &mut self,
+        id: &str,
+        platform: &str,
+        action: &str,
+        now: i64,
+    ) -> (f64, HealthTier) {
         let Some(state) = self
             .states
             .get_mut(&(id.into(), platform.into(), action.into()))
         else {
-            return (0.0, false);
+            return (0.0, HealthTier::Healthy);
         };
         state.prune(now);
-        (state.score(), now < state.cooldown)
+        (state.score(now), state.health(now))
+    }
+
+    pub(crate) fn hedge_delay(&mut self, id: &str, platform: &str, now: i64) -> i64 {
+        let Some(state) = self
+            .states
+            .get_mut(&(id.into(), platform.into(), "musicUrl".into()))
+        else {
+            return 400;
+        };
+        state.prune(now);
+        let p50 = state.p50();
+        if state.health(now) == HealthTier::Healthy && p50 > 0 {
+            p50.clamp(300, 800)
+        } else {
+            400
+        }
     }
 
     pub(crate) fn snapshot(&mut self, id: &str, now: i64) -> Vec<ScheduleStatus> {
@@ -285,7 +428,7 @@ impl Scheduler {
                 ScheduleStatus {
                     platform: platform.clone(),
                     action: action.clone(),
-                    score: state.score(),
+                    score: state.score(now),
                     samples: state.samples.len(),
                     success: state.samples.iter().filter(|s| s.weight > 0.0).count(),
                     failed: state.samples.iter().filter(|s| s.weight < 0.0).count(),
@@ -334,7 +477,12 @@ impl Scheduler {
             key.state.retry_until = key
                 .state
                 .retry_until
-                .clamp(0, now.saturating_add(SILENCE_MAX));
+                .clamp(0, now.saturating_add(QUARANTINE_MAX));
+            key.state.quarantine_steps = key.state.quarantine_steps.min(5);
+            key.state.recovered_at = key.state.recovered_at.clamp(0, now);
+            if key.state.retry_until > 0 {
+                key.state.quarantine_steps = key.state.quarantine_steps.max(1);
+            }
             self.states
                 .insert((id.into(), key.platform, key.action), key.state);
         }
@@ -381,155 +529,354 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     fn scheduler() -> Scheduler {
         let mut s = Scheduler::default();
         s.register("src", "a");
         s
     }
-    #[test]
-    fn 评分窗口与冷却翻倍且密集失败不滑动批次起点() {
-        let mut s = scheduler();
-        let mut now = 1000;
-        for n in 1..=7 {
-            s.record(
-                "src",
-                "wy",
-                "musicUrl",
-                "a",
-                Outcome::StrongFail,
-                false,
-                200,
-                now,
-            );
-            let item = s.snapshot("src", now).pop().unwrap();
-            assert_eq!(item.consecutive_failures, n);
-            if n >= 2 {
-                assert_eq!(
-                    item.cooling_until - now,
-                    (30_000_i64 << (n - 2)).min(300_000)
-                );
-            }
-            now += 5000;
-        }
-        for _ in 0..100 {
-            s.record(
-                "src",
-                "wy",
-                "musicUrl",
-                "a",
-                Outcome::StrongFail,
-                false,
-                0,
-                now,
-            );
-            now += 1000;
-        }
-        assert_eq!(s.snapshot("src", now)[0].samples, 20);
+    fn record(s: &mut Scheduler, platform: &str, ok: bool, now: i64) {
         s.record(
             "src",
-            "wy",
+            platform,
             "musicUrl",
             "a",
-            Outcome::Success,
-            true,
-            1000,
+            if ok {
+                Outcome::Success
+            } else {
+                Outcome::StrongFail
+            },
+            false,
+            400,
             now,
         );
-        assert!(!s.rank("src", "wy", "musicUrl", now).1);
-        assert_eq!(
-            s.rank("src", "wy", "musicUrl", now + SAMPLE_TTL + 1),
-            (0.0, false)
-        );
     }
+
     #[test]
-    fn 限流最多五分钟静默独立暂停且恢复回应清零() {
+    fn 十二小时半衰期十分钟不失忆七天才过期() {
         let mut s = scheduler();
-        s.backoff("src", "wy", "a", 9_999_999, 1000);
-        assert!(!s.can_call("src", "wy", 300_999));
-        assert!(s.can_call("src", "wy", 301_000));
-        s.reset("src");
-        s.heard("src", "wy", "a", false, 1000);
-        s.heard("src", "wy", "a", false, 6000);
-        assert_eq!(s.snapshot("src", 6000)[0].retry_until, 126_000);
-        s.heard("src", "wy", "a", true, 126_001);
-        s.heard("src", "wy", "a", false, 131_001);
-        assert!(s.can_call("src", "wy", 131_001));
-        for n in 2..=12 {
-            s.heard("src", "wy", "a", false, 131_001 + n as i64 * 5000);
-        }
-        assert_eq!(
-            s.snapshot("src", 191_001)[0].retry_until,
-            191_001 + SILENCE_MAX
-        );
+        let now = 1000;
+        record(&mut s, "tx", false, now);
+        let initial = s.rank("src", "tx", "musicUrl", now).0;
+        assert!((initial + 0.5).abs() < 1e-8);
+        let ten_minutes = s.rank("src", "tx", "musicUrl", now + 600_000).0;
+        assert!(ten_minutes < -0.49);
+        assert_eq!(s.snapshot("src", now + 600_000)[0].consecutive_failures, 1);
+        let half = s.rank("src", "tx", "musicUrl", now + HALF_LIFE_MS).0;
+        assert!((half + 1.0 / 3.0).abs() < 1e-8);
+        assert!(s.rank("src", "tx", "musicUrl", now + 3 * 86_400_000).0 < 0.0);
+        assert_eq!(s.snapshot("src", now + SAMPLE_TTL)[0].samples, 1);
+        let status = s.snapshot("src", now + SAMPLE_TTL + 1).remove(0);
+        assert_eq!(status.samples, 0);
+        assert_eq!(status.consecutive_failures, 0);
+        assert_eq!(status.score, 0.0);
     }
+
     #[test]
-    fn 按内容指纹恢复持久化且旧反馈不会影响新实例() {
+    fn 弱先验与衰减加权延迟降档惩罚有界() {
         let mut s = scheduler();
-        s.record(
-            "src",
-            "wy",
-            "media",
-            "a",
-            Outcome::StrongFail,
-            false,
-            -1,
-            1000,
-        );
-        let raw = s.drain_dirty(1000).pop().unwrap().2.unwrap();
-        let mut restored = scheduler();
-        assert!(restored.restore("src", &raw, 2000));
-        restored.register("src", "b");
-        assert!(!restored.restore("src", &raw, 2000));
-        restored.record(
-            "src",
-            "wy",
-            "media",
-            "a",
-            Outcome::StrongFail,
-            false,
-            -1,
-            2000,
-        );
-        assert!(restored.snapshot("src", 2000).is_empty());
-    }
-    #[test]
-    fn 取链成功不能清除媒体失败且忽略完全无痕() {
-        let mut s = scheduler();
-        for n in 0..2 {
+        let now = 1000;
+        assert_eq!(s.rank("src", "tx", "musicUrl", now).0, 0.0);
+        for _ in 0..20 {
+            s.record(
+                "src",
+                "tx",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                400,
+                now,
+            );
+            s.record(
+                "src",
+                "kw",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                3500,
+                now,
+            );
             s.record(
                 "src",
                 "wy",
-                "media",
+                "musicUrl",
                 "a",
-                Outcome::StrongFail,
-                false,
-                -1,
-                1000 + n * 5000,
+                Outcome::Success,
+                true,
+                400,
+                now,
             );
         }
-        s.record(
-            "src",
-            "wy",
-            "musicUrl",
-            "a",
-            Outcome::Success,
-            false,
-            10,
-            7000,
+        let fast = s.rank("src", "tx", "musicUrl", now).0;
+        let slow = s.rank("src", "kw", "musicUrl", now).0;
+        let downgraded = s.rank("src", "wy", "musicUrl", now).0;
+        assert!(fast - slow > 0.25);
+        assert!(fast - downgraded > 0.14);
+        record(&mut s, "tx", false, now + FAIL_GRACE);
+        assert!(s.rank("src", "tx", "musicUrl", now + FAIL_GRACE).0 > 0.8);
+        assert!(s.rank("src", "tx", "musicUrl", now + HALF_LIFE_MS).0 < fast);
+        for n in 0..3 {
+            record(&mut s, "tx", false, now + (n + 2) * FAIL_GRACE);
+        }
+        assert!(s.rank("src", "tx", "musicUrl", now + 4 * FAIL_GRACE).0 < 0.7);
+        assert_eq!(s.hedge_delay("src", "kw", now), 800);
+        assert_eq!(s.hedge_delay("src", "wy", now), 400);
+    }
+
+    #[test]
+    fn 连败软冷却上限三十分钟且固定批次不滑动() {
+        let mut s = scheduler();
+        let mut now = 1000;
+        record(&mut s, "tx", false, now);
+        for offset in [1000, 2000, 4999] {
+            record(&mut s, "tx", false, now + offset);
+        }
+        assert_eq!(s.snapshot("src", now + 4999)[0].consecutive_failures, 1);
+        now += FAIL_GRACE;
+        for n in 2..=12 {
+            record(&mut s, "tx", false, now);
+            let item = s.snapshot("src", now).remove(0);
+            assert_eq!(item.consecutive_failures, n);
+            assert_eq!(
+                item.cooling_until - now,
+                (BASE_COOLDOWN << (n - 2)).min(MAX_COOLDOWN)
+            );
+            now += FAIL_GRACE;
+        }
+        for _ in 0..100 {
+            record(&mut s, "tx", false, now);
+        }
+        assert_eq!(s.snapshot("src", now)[0].samples, SAMPLE_WINDOW);
+    }
+
+    #[test]
+    fn 冷却到期近期低成功率仍降级且失败记忆不受最近成功时间干扰() {
+        let mut s = scheduler();
+        for n in 0..3 {
+            record(&mut s, "tx", false, 1000 + n * FAIL_GRACE);
+        }
+        assert_eq!(
+            s.rank("src", "tx", "musicUrl", 100_000).1,
+            HealthTier::Degraded
         );
-        s.record("src", "wy", "media", "a", Outcome::Ignore, false, 1, 7000);
-        assert!(s.rank("src", "wy", "media", 7000).1);
+        let state = s
+            .states
+            .get_mut(&("src".into(), "tx".into(), "musicUrl".into()))
+            .unwrap();
+        state.samples.push_back(Sample {
+            at: SAMPLE_TTL + 2000,
+            weight: -1.0,
+            ms: -1,
+        });
+        assert_eq!(
+            s.snapshot("src", SAMPLE_TTL + 12_000)[0].consecutive_failures,
+            0
+        );
+    }
+
+    #[test]
+    fn 四次硬熔断与半开失败立即升档且平台动作隔离() {
+        let mut s = scheduler();
+        let mut now = 1000;
+        for n in 0..4 {
+            now = 1000 + n * FAIL_GRACE;
+            record(&mut s, "tx", false, now);
+        }
+        assert_eq!(s.snapshot("src", now)[0].retry_until - now, 300_000);
+        assert!(!s.can_call("src", "tx", "musicUrl", now));
+        assert!(s.can_call("src", "kw", "musicUrl", now));
+        assert!(s.can_call("src", "tx", "lyric", now));
+        for delay in [
+            900_000,
+            2_700_000,
+            7_200_000,
+            QUARANTINE_MAX,
+            QUARANTINE_MAX,
+        ] {
+            now = s.snapshot("src", now)[0].retry_until;
+            assert_eq!(s.rank("src", "tx", "musicUrl", now).1, HealthTier::HalfOpen);
+            let token = s.acquire("src", "tx", "musicUrl", now).unwrap().unwrap();
+            assert!(s.acquire("src", "tx", "musicUrl", now).is_err());
+            record(&mut s, "tx", false, now);
+            s.release("src", "tx", "musicUrl", token);
+            assert_eq!(s.snapshot("src", now)[0].retry_until - now, delay);
+        }
+    }
+
+    #[test]
+    fn 半开成功立即恢复且取消释放不会误放新探针() {
+        let mut s = scheduler();
+        // 短 Retry-After 到期后失败仍必须绕过 FAIL_GRACE。
+        record(&mut s, "tx", false, 1000);
+        s.backoff("src", "tx", "musicUrl", "a", 1000, 1000);
+        let token = s.acquire("src", "tx", "musicUrl", 2000).unwrap().unwrap();
+        s.release("src", "tx", "musicUrl", token);
+        let new = s.acquire("src", "tx", "musicUrl", 2000).unwrap().unwrap();
+        s.release("src", "tx", "musicUrl", token);
+        assert!(s.acquire("src", "tx", "musicUrl", 2000).is_err());
+        record(&mut s, "tx", false, 2000);
+        s.release("src", "tx", "musicUrl", new);
+        assert_eq!(s.snapshot("src", 2000)[0].consecutive_failures, 2);
+        let now = s.snapshot("src", 2000)[0].retry_until;
+        let token = s.acquire("src", "tx", "musicUrl", now).unwrap().unwrap();
+        record(&mut s, "tx", true, now);
+        s.release("src", "tx", "musicUrl", token);
+        let status = s.snapshot("src", now).remove(0);
+        assert_eq!(
+            (
+                status.consecutive_failures,
+                status.cooling_until,
+                status.retry_until
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(s.rank("src", "tx", "musicUrl", now).1, HealthTier::Healthy);
+        let state = s.states.values().next().unwrap();
+        assert_eq!((state.silent, state.quarantine_steps), (0, 0));
+        assert!(s.acquire("src", "tx", "musicUrl", now).unwrap().is_none());
+    }
+
+    #[test]
+    fn 限流遵循五分钟上限静默合并且取链回应不提前恢复() {
+        let mut s = scheduler();
+        s.backoff("src", "wy", "musicUrl", "a", 9_999_999, 1000);
+        assert!(!s.can_call("src", "wy", "musicUrl", 300_999));
+        assert!(s.can_call("src", "wy", "musicUrl", 301_000));
+        s.reset("src");
+        s.heard("src", "wy", "musicUrl", "a", false, 1000);
+        s.heard("src", "wy", "musicUrl", "a", false, 2000);
+        s.heard("src", "wy", "musicUrl", "a", false, 6000);
+        assert_eq!(s.snapshot("src", 6000)[0].retry_until, 306_000);
+        s.heard("src", "wy", "musicUrl", "a", true, 7000);
+        assert!(!s.can_call("src", "wy", "musicUrl", 7000));
+        record(&mut s, "wy", true, 306_000);
+        assert!(s.can_call("src", "wy", "musicUrl", 306_000));
+    }
+
+    #[test]
+    fn 旧版持久化含media兼容且clamp放宽和旧指纹反馈丢弃() {
+        let mut s = scheduler();
+        let raw = serde_json::json!({"version":1,"fingerprint":"a","keys":[{
+            "platform":"tx","action":"musicUrl","samples":[{"at":1000,"weight":-1.0,"ms":-1}],
+            "consecutive":4,"lastFail":1000,"cooldown":99_999_999,"retryUntil":99_999_999
+        }, {"platform":"tx","action":"media","samples":[],"consecutive":0,"lastFail":0,"cooldown":0,"retryUntil":0}]}).to_string();
+        assert!(s.restore("src", &raw, 2000));
+        let status = s
+            .snapshot("src", 2000)
+            .into_iter()
+            .find(|s| s.action == "musicUrl")
+            .unwrap();
+        assert_eq!(status.cooling_until, 2000 + MAX_COOLDOWN);
+        assert_eq!(status.retry_until, 2000 + QUARANTINE_MAX);
+        s.retry_persist("src".into());
+        let saved = s.drain_dirty(2000).pop().unwrap().2.unwrap();
+        let mut restored = scheduler();
+        assert!(restored.restore("src", &saved, 3000));
+        restored.register("src", "b");
+        assert!(!restored.restore("src", &raw, 3000));
+        record(&mut restored, "tx", false, 3000);
+        assert!(restored.snapshot("src", 3000).is_empty());
         let mut fresh = scheduler();
         fresh.record(
             "src",
-            "wy",
+            "tx",
             "musicUrl",
             "a",
-            Outcome::Success,
+            Outcome::Ignore,
             false,
-            1000,
+            1,
             1000,
         );
-        assert!((fresh.rank("src", "wy", "musicUrl", 1000).0 - 0.9).abs() < 1e-8);
+        assert!(fresh.snapshot("src", 1000).is_empty());
+    }
+
+    #[test]
+    fn 半开探测限流更新期限不掩盖失败且恢复保留长期样本() {
+        let mut s = scheduler();
+        for n in 0..4 {
+            record(&mut s, "tx", false, 1000 + n * FAIL_GRACE);
+        }
+        let now = s.snapshot("src", 16_000)[0].retry_until;
+        let token = s.acquire("src", "tx", "musicUrl", now).unwrap().unwrap();
+        s.backoff("src", "tx", "musicUrl", "a", 123_000, now);
+        record(&mut s, "tx", false, now);
+        s.release("src", "tx", "musicUrl", token);
+        let status = s.snapshot("src", now).remove(0);
+        assert_eq!(status.retry_until - now, 900_000);
+        assert_eq!(status.consecutive_failures, 5);
+        let now = status.retry_until;
+        let token = s.acquire("src", "tx", "musicUrl", now).unwrap().unwrap();
+        record(&mut s, "tx", true, now);
+        s.release("src", "tx", "musicUrl", token);
+        let status = s.snapshot("src", now).remove(0);
+        assert_eq!((status.samples, status.failed, status.success), (6, 5, 1));
+        assert_eq!(s.rank("src", "tx", "musicUrl", now).1, HealthTier::Healthy);
+        let raw = s.drain_dirty(now).pop().unwrap().2.unwrap();
+        let mut restored = scheduler();
+        assert!(restored.restore("src", &raw, now + 1));
+        assert_eq!(
+            restored.rank("src", "tx", "musicUrl", now + 1).1,
+            HealthTier::Healthy
+        );
+    }
+
+    #[test]
+    fn 非法时间样本剔除且诊断百分位和json字段保持兼容() {
+        let now = SAMPLE_TTL + 10_000;
+        let mut state = KeyState::default();
+        for at in [-1, 0, now + 1, now - SAMPLE_TTL - 1, now] {
+            state.samples.push_back(Sample {
+                at,
+                weight: -1.0,
+                ms: -1,
+            });
+        }
+        state.prune(now);
+        assert_eq!(state.samples.len(), 1);
+        let mut s = scheduler();
+        for ms in 1..=32 {
+            s.record(
+                "src",
+                "tx",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                ms * 100,
+                now,
+            );
+        }
+        let status = s.snapshot("src", now).remove(0);
+        assert_eq!(
+            (status.p50_ms, status.p95_ms, status.p99_ms),
+            (1600, 3100, 3200)
+        );
+        let value = serde_json::to_value(status).unwrap();
+        let mut fields: Vec<_> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "action",
+                "consecutiveFailures",
+                "coolingUntil",
+                "failed",
+                "p50Ms",
+                "p95Ms",
+                "p99Ms",
+                "platform",
+                "retryUntil",
+                "samples",
+                "score",
+                "success"
+            ]
+        );
     }
 }

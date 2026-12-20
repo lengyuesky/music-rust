@@ -2043,11 +2043,13 @@ async fn 通信静默与插件上游错误区分且降档统计保留原请求�
     sources.0.scheduler.lock().unwrap().heard(
         &candidate.id,
         "wy",
+        "lyric",
         &candidate.fingerprint,
         false,
         now_ms() + 5001,
     );
-    assert!(!sources.can_call(&candidate, "wy"));
+    assert!(sources.can_call(&candidate, "wy"));
+    assert!(sources.begin_call(&candidate, "wy", "lyric").is_err());
     sources.shutdown().await;
 }
 
@@ -2350,5 +2352,161 @@ async fn 调度角色与层级只改设置不重装不变指纹且保留评分()
     );
     assert_eq!(view.fingerprint, waiting.fingerprint);
     assert_eq!(mock.state.lock().unwrap().loads.len(), loads);
+    sources.shutdown().await;
+}
+
+pub(crate) fn restore_schedule(sources: &Sources, candidate: &Candidate, keys: serde_json::Value) {
+    let raw = json!({"version":1,"fingerprint":candidate.fingerprint,"keys":keys}).to_string();
+    let mut scheduler = sources.0.scheduler.lock().unwrap();
+    assert!(scheduler.restore(&candidate.id, &raw, now_ms()));
+    scheduler.retry_persist(candidate.id.clone());
+}
+
+/// 回退固定失败批次起点，不等待真实五秒，也不改变样本年龄或隔离期限。
+pub(crate) fn separate_failure_batch(sources: &Sources, id: &str) {
+    let now = now_ms();
+    let mut scheduler = sources.0.scheduler.lock().unwrap();
+    scheduler.retry_persist(id.into());
+    let raw = scheduler
+        .drain_dirty(now)
+        .into_iter()
+        .find(|entry| entry.0 == id)
+        .unwrap()
+        .2
+        .unwrap();
+    let mut raw: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    for key in raw["keys"].as_array_mut().unwrap() {
+        if key["consecutive"].as_u64().unwrap() > 0 {
+            key["lastFail"] = json!(now - schedule::FAIL_GRACE - 1);
+        }
+    }
+    assert!(scheduler.restore(id, &raw.to_string(), now));
+    scheduler.retry_persist(id.into());
+}
+
+#[tokio::test]
+async fn 取链成功只记调用统计不刷分不清静默且闭环统一music_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::AppState::for_test(dir.path()).await;
+    let (sources, mock) = service(
+        &state,
+        vec![manifest("normal", SourceRole::Normal, false, false, false)],
+    )
+    .await;
+    sources.create(create("normal", None, None)).await.unwrap();
+    let candidate = sources
+        .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
+        .remove(0);
+    let now = now_ms();
+    restore_schedule(
+        &sources,
+        &candidate,
+        json!([{
+            "platform":"wy","action":"musicUrl","samples":[{"at":now,"weight":-1.0,"ms":-1}],
+            "consecutive":1,"lastFail":now,"cooldown":0,"retryUntil":0,"silent":1,"lastSilent":now
+        }]),
+    );
+    mock.plan(
+        "normal",
+        "a",
+        Quality::K320,
+        Plan::url("https://media.invalid/a", Duration::from_millis(5)),
+    );
+    sources
+        .music_url_for(&candidate, &track("wy", "a"), Quality::K320, Quality::Flac)
+        .await
+        .unwrap();
+    let status = sources.schedule(&candidate.id).unwrap().remove(0);
+    assert_eq!(
+        (status.success, status.failed, status.consecutive_failures),
+        (0, 1, 1)
+    );
+    assert!(status.score < 0.0);
+    let stats = sources.call_statistics(&candidate.id, 1).unwrap();
+    assert_eq!(
+        (
+            stats.total.calls,
+            stats.total.success,
+            stats.total.downgrades
+        ),
+        (1, 1, 1)
+    );
+    // 第二批静默仍会熔断，证明 URL 字符串没有清零静默计数。
+    sources.0.scheduler.lock().unwrap().heard(
+        &candidate.id,
+        "wy",
+        "musicUrl",
+        &candidate.fingerprint,
+        false,
+        now + schedule::FAIL_GRACE,
+    );
+    assert!(!sources.can_call(&candidate, "wy"));
+    sources.report_media(&candidate, "wy", false, -1);
+    assert_eq!(sources.schedule(&candidate.id).unwrap()[0].failed, 2);
+    sources.report_playback(&candidate, "wy", true, true, 400);
+    let status = sources.schedule(&candidate.id).unwrap().remove(0);
+    assert_eq!(status.action, "musicUrl");
+    assert_eq!(
+        (
+            status.success,
+            status.failed,
+            status.consecutive_failures,
+            status.retry_until
+        ),
+        (1, 2, 0, 0)
+    );
+    sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 旧media键不参与排序且限流按平台隔离并保留retry_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::AppState::for_test(dir.path()).await;
+    let (sources, mock) = service(
+        &state,
+        vec![
+            manifest("bad", SourceRole::Normal, false, false, false),
+            manifest("good", SourceRole::Normal, false, false, false),
+        ],
+    )
+    .await;
+    for id in ["bad", "good"] {
+        sources.create(create(id, None, None)).await.unwrap();
+    }
+    let candidates = sources.candidates("wy", SourceAction::MusicUrl, SourceRole::Normal);
+    let bad = candidates.iter().find(|c| c.plugin_id == "bad").unwrap();
+    let good = candidates.iter().find(|c| c.plugin_id == "good").unwrap();
+    let now = now_ms();
+    restore_schedule(
+        &sources,
+        bad,
+        json!([
+            {"platform":"wy","action":"musicUrl","samples":[{"at":now,"weight":-1.0,"ms":-1}],"consecutive":1,"lastFail":now,"cooldown":0,"retryUntil":0},
+            {"platform":"wy","action":"media","samples":vec![json!({"at":now,"weight":1.0,"ms":5}); 20],"consecutive":0,"lastFail":0,"cooldown":0,"retryUntil":0}
+        ]),
+    );
+    assert_eq!(
+        sources.candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)[0].id,
+        good.id
+    );
+    let mut limited = Plan::error(ErrorCode::RateLimited);
+    limited.result.as_mut().unwrap_err().0.retry_after_ms = Some(123_000);
+    mock.plan("bad", "a", Quality::K320, limited);
+    let before = now_ms();
+    assert!(
+        sources
+            .music_url(bad, &track("tx", "a"), Quality::K320)
+            .await
+            .is_err()
+    );
+    let status = sources
+        .schedule(&bad.id)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.platform == "tx")
+        .unwrap();
+    assert!(status.retry_until >= before + 123_000 && status.retry_until <= now_ms() + 123_000);
+    assert!(!sources.can_call(bad, "tx"));
+    assert!(sources.can_call(bad, "wy"));
     sources.shutdown().await;
 }

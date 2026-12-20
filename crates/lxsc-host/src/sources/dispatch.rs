@@ -34,6 +34,9 @@ impl Sources {
                     fingerprint: r.fingerprint.clone(),
                     role,
                     tier: r.tier,
+                    health: HealthTier::Healthy,
+                    score: 0.0,
+                    hedge_delay: Duration::from_millis(400),
                     capabilities: r.capabilities.clone(),
                     created_at: r.created_at,
                 };
@@ -43,41 +46,61 @@ impl Sources {
         let now = now_ms();
         let action = action_name(action);
         let mut scheduler = self.0.scheduler.lock().unwrap();
-        let mut ranked: Vec<_> = candidates
-            .drain(..)
-            .map(|c| {
-                let (mut score, mut cooling) = if role == SourceRole::Normal {
-                    scheduler.rank(&c.id, platform, action, now)
-                } else {
-                    (0.0, false)
-                };
-                if action == "musicUrl" && role == SourceRole::Normal {
-                    let media = scheduler.rank(&c.id, platform, "media", now);
-                    score += media.0;
-                    cooling |= media.1;
-                }
-                (c, score, cooling)
-            })
-            .collect();
-        // 管理员层级优先；同层内冷却排后，再按评分、创建顺序。
-        ranked.sort_by(|a, b| {
-            a.0.tier
-                .cmp(&b.0.tier)
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| a.0.created_at.cmp(&b.0.created_at))
-                .then_with(|| a.0.id.cmp(&b.0.id))
+        for candidate in &mut candidates {
+            if role == SourceRole::Normal {
+                let (score, health) = scheduler.rank(&candidate.id, platform, action, now);
+                candidate.score = score;
+                candidate.health = health;
+                candidate.hedge_delay =
+                    Duration::from_millis(
+                        scheduler.hedge_delay(&candidate.id, platform, now) as u64
+                    );
+            }
+        }
+        // 旧 media 历史仍可读取，但播放评分只使用端到端 musicUrl。
+        candidates.sort_by(|a, b| {
+            a.tier
+                .cmp(&b.tier)
+                .then_with(|| a.health.cmp(&b.health))
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id))
         });
-        ranked.into_iter().map(|r| r.0).collect()
+        candidates
     }
     pub(crate) fn can_call(&self, candidate: &Candidate, platform: &str) -> bool {
         candidate.role == SourceRole::Fallback
-            || self
-                .0
+            || self.0.scheduler.lock().unwrap().can_call(
+                &candidate.id,
+                platform,
+                "musicUrl",
+                now_ms(),
+            )
+    }
+
+    pub(crate) fn begin_call(
+        &self,
+        candidate: &Candidate,
+        platform: &str,
+        action: &str,
+    ) -> Result<ScheduleCallGuard, SourceError> {
+        let token = if candidate.role == SourceRole::Normal {
+            self.0
                 .scheduler
                 .lock()
                 .unwrap()
-                .can_call(&candidate.id, platform, now_ms())
+                .acquire(&candidate.id, platform, action, now_ms())
+                .map_err(|()| SourceError::unavailable())?
+        } else {
+            None
+        };
+        Ok(ScheduleCallGuard {
+            sources: self.clone(),
+            id: candidate.id.clone(),
+            platform: platform.into(),
+            action: action.into(),
+            token,
+        })
     }
 
     #[cfg(test)]
@@ -89,6 +112,8 @@ impl Sources {
     ) -> Result<MusicUrlResponse, SourceError> {
         self.music_url_for(candidate, track, quality, quality).await
     }
+    /// 单独取链也不代表可播放；调用方须在验证后 report_playback/report_media。
+    #[cfg(test)]
     pub(crate) async fn music_url_for(
         &self,
         candidate: &Candidate,
@@ -96,9 +121,19 @@ impl Sources {
         quality: Quality,
         requested: Quality,
     ) -> Result<MusicUrlResponse, SourceError> {
-        if !self.can_call(candidate, &track.platform) {
-            return Err(SourceError::unavailable());
-        }
+        let guard = self.begin_call(candidate, &track.platform, "musicUrl")?;
+        self.music_url_for_attempt(candidate, track, quality, requested, &guard)
+            .await
+    }
+
+    pub(crate) async fn music_url_for_attempt(
+        &self,
+        candidate: &Candidate,
+        track: &Track,
+        quality: Quality,
+        requested: Quality,
+        _guard: &ScheduleCallGuard,
+    ) -> Result<MusicUrlResponse, SourceError> {
         let mut guard = self
             .statistics(&candidate.id)
             .begin(track, "musicUrl", Some(requested));
@@ -110,16 +145,16 @@ impl Sources {
             result.as_ref().err().map(|e| e.0.code.as_str()),
             result.as_ref().ok().map(|r| r.quality.unwrap_or(quality)),
         );
-        self.record_action(
-            candidate,
-            &track.platform,
-            "musicUrl",
-            &result,
-            result
-                .as_ref()
-                .is_ok_and(|r| r.quality.unwrap_or(quality).rank() < requested.rank()),
-            started.elapsed(),
-        );
+        if result.is_err() {
+            self.record_action(
+                candidate,
+                &track.platform,
+                "musicUrl",
+                &result,
+                false,
+                started.elapsed(),
+            );
+        }
         result
     }
     pub(crate) async fn music_url_for_prefetch(
@@ -127,12 +162,8 @@ impl Sources {
         candidate: &Candidate,
         track: &Track,
         quality: Quality,
-        requested: Quality,
+        _guard: &ScheduleCallGuard,
     ) -> Result<MusicUrlResponse, SourceError> {
-        if !self.can_call(candidate, &track.platform) {
-            return Err(SourceError::unavailable());
-        }
-        let _ = requested;
         self.music_url_inner(candidate, track, quality, None).await
     }
     pub(super) fn record_action<T>(
@@ -149,14 +180,26 @@ impl Sources {
         }
         let mut scheduler = self.0.scheduler.lock().unwrap();
         let now = now_ms();
+        let outcome = result.as_ref().map_or_else(
+            |error| {
+                if matches!(error.0.code, ErrorCode::NoQuality | ErrorCode::NotFound)
+                    && scheduler.rank(&candidate.id, platform, action, now).1
+                        == HealthTier::HalfOpen
+                {
+                    // 健康源缺歌不罚；半开试探未恢复可用则立即重新隔离。
+                    Outcome::StrongFail
+                } else {
+                    error.outcome()
+                }
+            },
+            |_| Outcome::Success,
+        );
         scheduler.record(
             &candidate.id,
             platform,
             action,
             &candidate.fingerprint,
-            result
-                .as_ref()
-                .map_or_else(|error| error.outcome(), |_| Outcome::Success),
+            outcome,
             downgraded,
             elapsed.as_millis().min(i64::MAX as u128) as i64,
             now,
@@ -170,6 +213,7 @@ impl Sources {
             scheduler.heard(
                 &candidate.id,
                 platform,
+                action,
                 &candidate.fingerprint,
                 result.as_ref().map_or_else(|error| error.1, |_| true),
                 now,
@@ -181,6 +225,7 @@ impl Sources {
             scheduler.backoff(
                 &candidate.id,
                 platform,
+                action,
                 &candidate.fingerprint,
                 error.0.retry_after_ms.unwrap_or(5000),
                 now,
@@ -257,18 +302,29 @@ impl Sources {
     }
 
     pub(crate) fn report_media(&self, candidate: &Candidate, platform: &str, ok: bool, ms: i64) {
+        self.report_playback(candidate, platform, ok, false, ms);
+    }
+
+    pub(crate) fn report_playback(
+        &self,
+        candidate: &Candidate,
+        platform: &str,
+        ok: bool,
+        downgraded: bool,
+        ms: i64,
+    ) {
         if candidate.role == SourceRole::Normal {
             self.0.scheduler.lock().unwrap().record(
                 &candidate.id,
                 platform,
-                "media",
+                "musicUrl",
                 &candidate.fingerprint,
                 if ok {
                     Outcome::Success
                 } else {
                     Outcome::StrongFail
                 },
-                false,
+                downgraded,
                 ms,
                 now_ms(),
             );
@@ -279,6 +335,7 @@ impl Sources {
             self.0.scheduler.lock().unwrap().backoff(
                 &candidate.id,
                 platform,
+                "musicUrl",
                 &candidate.fingerprint,
                 delay,
                 now_ms(),
@@ -324,9 +381,10 @@ impl Sources {
             .into_iter()
             .flat_map(|role| self.candidates(&track.platform, action, role));
         for candidate in candidates {
-            if !self.can_call(&candidate, &track.platform) {
+            let Ok(_call) = self.begin_call(&candidate, &track.platform, action_name(action))
+            else {
                 continue;
-            }
+            };
             let mut guard = self
                 .statistics(&candidate.id)
                 .begin(track, action_name(action), None);

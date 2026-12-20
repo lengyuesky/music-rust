@@ -94,6 +94,20 @@ impl Playback {
         events: &TraceEvents,
     ) -> Attempt {
         let started = Instant::now();
+        let call = self
+            .0
+            .sources
+            .begin_call(&lane.candidate, &lane.track.platform, "musicUrl")
+            .map_err(|_| Miss {
+                failure: Failure {
+                    had_candidate: true,
+                    inconclusive: true,
+                    ..Default::default()
+                },
+                stop: true,
+                refresh: false,
+                fatal: None,
+            })?;
         events.event(
             "music_url_start",
             Some(&lane.candidate),
@@ -106,12 +120,12 @@ impl Playback {
         let result = if options.prefetch {
             self.0
                 .sources
-                .music_url_for_prefetch(&lane.candidate, &lane.track, quality, lane.original)
+                .music_url_for_prefetch(&lane.candidate, &lane.track, quality, &call)
                 .await
         } else {
             self.0
                 .sources
-                .music_url_for(&lane.candidate, &lane.track, quality, lane.original)
+                .music_url_for_attempt(&lane.candidate, &lane.track, quality, lane.original, &call)
                 .await
         };
         events.event(
@@ -162,7 +176,7 @@ impl Playback {
                 Some("invalid_response"),
                 Duration::ZERO,
             );
-            if !options.prefetch {
+            if !options.prefetch && self.fingerprint() == options.fingerprint {
                 self.0
                     .sources
                     .report_media(&lane.candidate, &lane.track.platform, false, -1);
@@ -190,6 +204,32 @@ impl Playback {
                 created_at,
             )
             .await;
+        // 只有新取链的端到端结果记分：网络/超时同样罚源，本机故障和预取不记。
+        if !options.prefetch
+            && media
+                .as_ref()
+                .map_or_else(|error| error.source_failure(), |_| true)
+            && self.fingerprint() == options.fingerprint
+        {
+            let ok = media.is_ok();
+            let feedback_key = format!(
+                "{}:{created_at}:{}:{}",
+                options.fingerprint, lane.candidate.id, response.url
+            );
+            if self.0.caches.lock().unwrap().feedback(feedback_key, ok) {
+                self.0.sources.report_playback(
+                    &lane.candidate,
+                    &lane.track.platform,
+                    ok,
+                    actual.rank() < lane.original.rank(),
+                    if ok {
+                        started.elapsed().as_millis().min(i64::MAX as u128) as i64
+                    } else {
+                        -1
+                    },
+                );
+            }
+        }
         let media = match media {
             Ok(media) => media,
             Err(error) => {
@@ -325,7 +365,7 @@ impl Playback {
         options: &Options,
         events: &TraceEvents,
         cached: bool,
-        created_at: i64,
+        _created_at: i64,
     ) -> Result<MediaInfo, ProbeError> {
         let direct = options.delivery(url) == lxsc_proto::host::MediaDelivery::Redirect;
         let key = format!(
@@ -408,32 +448,7 @@ impl Playback {
             result.as_ref().err().map(ProbeError::category),
             started.elapsed(),
         );
-        // 缓存自然过期不罚源；新取链的明确坏内容才是源的强失败。
-        let feedback = match &result {
-            Ok(_) => Some(true),
-            Err(error) if !options.prefetch && !cached && error.definite() => Some(false),
-            _ => None,
-        };
-        if let Some(ok) = feedback {
-            let feedback_key = format!(
-                "{}:{created_at}:{}:{url}",
-                options.fingerprint, candidate.id
-            );
-            if self.fingerprint() == options.fingerprint
-                && self.0.caches.lock().unwrap().feedback(feedback_key, ok)
-            {
-                self.0.sources.report_media(
-                    candidate,
-                    &track.platform,
-                    ok,
-                    if ok {
-                        started.elapsed().as_millis().min(i64::MAX as u128) as i64
-                    } else {
-                        -1
-                    },
-                );
-            }
-        }
+        // 评分由 attempt_inner 的新取链闭环处理，缓存探测（含过期）不罚源。
         if let Err(ProbeError::Status {
             status: 429,
             retry_ms,
