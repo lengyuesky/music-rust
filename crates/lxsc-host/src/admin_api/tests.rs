@@ -204,7 +204,7 @@ async fn 所有能力端点强制管理员权限且web仍然只接受cookie() {
         .unwrap();
     let response = f.call(Method::GET, "/api/admin", None).await;
     let endpoints = response.2["endpoints"].as_array().unwrap();
-    assert_eq!(endpoints.len(), 27);
+    assert_eq!(endpoints.len(), 28);
     for endpoint in endpoints {
         let path = endpoint["path"].as_str().unwrap().replace("{id}", "1");
         let method: Method = endpoint["method"].as_str().unwrap().parse().unwrap();
@@ -1164,4 +1164,100 @@ async fn 未知路由方法查询正文错误全部json且含安全头() {
             "not_found",
         );
     }
+}
+
+#[tokio::test]
+async fn 管理员api创建音源实例复用校验脱敏并审计() {
+    use tracing::instrument::WithSubscriber as _;
+    let mut f = Fixture::new().await;
+    let (sources, _) = service(
+        &f.state,
+        vec![manifest("normal", SourceRole::Normal, false, false, false)],
+    )
+    .await;
+    f.state = f.state.with_sources_for_test(sources);
+    f.app = crate::router::router(f.state.clone());
+
+    let logs = crate::sources::tests::DownloadLogs::default();
+    let dispatch = tracing::Dispatch::new(AuditCapture {
+        logs: logs.clone(),
+        next_span: Default::default(),
+    });
+    let response = f
+        .call(
+            Method::POST,
+            "/api/admin/sources/instances",
+            Some(json!({
+                "pluginId": "normal",
+                "name": "运维新建音源",
+                "enabled": true,
+                "tier": 2,
+                "fields": {
+                    "apiKey": "create-secret-private",
+                    "label": "https://meting.invalid/api?token=create-query-private"
+                }
+            })),
+        )
+        .with_subscriber(dispatch)
+        .await;
+    assert_eq!(response.0, StatusCode::OK, "{}", response.2);
+    security(&response.1);
+    let id = response.2["id"].as_str().unwrap().to_owned();
+    assert_eq!(response.2["pluginId"], "normal");
+    assert_eq!(response.2["name"], "运维新建音源");
+    assert_eq!(response.2["tier"], 2);
+    assert_eq!(response.2["fields"]["apiKey"], json!({"isSet": true}));
+    assert_eq!(response.2["fields"]["label"], "https://meting.invalid/api");
+    let body_text = response.2.to_string();
+    assert!(!body_text.contains("create-secret-private"));
+    assert!(!body_text.contains("create-query-private"));
+
+    let audit = logs.text();
+    assert!(
+        audit.contains("POST") && audit.contains("/api/admin/sources/instances"),
+        "审计日志未记录创建操作：{audit}"
+    );
+    assert!(!audit.contains("create-secret-private") && !audit.contains("create-query-private"));
+
+    let detail = f
+        .call(
+            Method::GET,
+            &format!("/api/admin/sources/instances/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(detail.0, StatusCode::OK);
+    assert_eq!(detail.2["name"], "运维新建音源");
+    assert_eq!(detail.2["tier"], 2);
+
+    error(
+        &f.call(
+            Method::POST,
+            "/api/admin/sources/instances",
+            Some(json!({"name": "缺少pluginId"})),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
+    error(
+        &f.call(
+            Method::POST,
+            "/api/admin/sources/instances",
+            Some(json!({"pluginId": "missing", "name": "未知插件"})),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    error(
+        &f.call(
+            Method::POST,
+            "/api/admin/sources/instances",
+            Some(json!({"pluginId": "normal", "name": "越界层", "tier": 10})),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+    );
 }

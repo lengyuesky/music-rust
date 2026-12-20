@@ -14,7 +14,7 @@ use super::AdminApiUser;
 use crate::{
     AppState,
     catalog::public_tracks,
-    sources::InstancePatch,
+    sources::{CreateInstance, InstancePatch},
     web::{
         self, AdminUser, WebError,
         extract::{PageQuery, WebJson, WebQuery},
@@ -151,6 +151,13 @@ pub(super) async fn sources(
     _: AdminApiUser,
 ) -> Result<Json<Value>, WebError> {
     safe_json(json!({"items": state.sources.list()?}))
+}
+pub(super) async fn create_instance(
+    State(state): State<AppState>,
+    _: AdminApiUser,
+    WebJson(input): WebJson<CreateInstance>,
+) -> Result<Json<Value>, WebError> {
+    safe_json(state.sources.create(input).await?)
 }
 pub(super) async fn instance(
     State(state): State<AppState>,

@@ -116,6 +116,7 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
             axum::routing::patch(operations::plugin_settings),
         )
         .route("/sources", get(operations::sources))
+        .route("/sources/instances", post(operations::create_instance))
         .route(
             "/sources/instances/{id}",
             get(operations::instance)

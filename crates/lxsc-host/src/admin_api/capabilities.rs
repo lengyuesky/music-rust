@@ -84,6 +84,13 @@ fn endpoints() -> Vec<Endpoint> {
             Value::Null,
         ),
         (
+            "POST",
+            "/sources/instances",
+            "创建音源实例，遵循 CreateInstance；返回脱敏视图",
+            json!({}),
+            json!({"pluginId": "meting", "name": "示例音源", "enabled": true, "fields": {}, "role": "normal", "tier": 1, "autoUpdate": false}),
+        ),
+        (
             "GET",
             "/sources/instances/{id}",
             "实例详情与调度状态",

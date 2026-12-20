@@ -47,7 +47,7 @@
 }
 ```
 
-上例仅摘录一个 endpoint；实际响应包含全部 27 个方法/路径组合。`category` 为 `diagnostics` 或 `operations`，`query` 给出参数说明，`body` 给出示例。宿主版本取当前构建版本，不应硬编码上例版本。
+上例仅摘录一个 endpoint；实际响应包含全部 28 个方法/路径组合。`category` 为 `diagnostics` 或 `operations`，`query` 给出参数说明，`body` 给出示例。宿主版本取当前构建版本，不应硬编码上例版本。
 
 ## 接口清单
 
@@ -65,6 +65,7 @@
 | PATCH | `/plugins/{id}/settings` | `{ "settings": { "字段名": "值" } }`；省略保留，null 清除覆盖；返回脱敏插件 |
 | GET | `/plugins/index` | 索引与升级状态；可选 `url` 和 `mirror=false`，遵循已有出站策略 |
 | GET | `/sources` | 音源插件 `items` 及各自 `instances` |
+| POST | `/sources/instances` | 创建实例，复用 CreateInstance：pluginId 必填，支持 name、enabled、fields、role、tier、autoUpdate、url、payloadB64；返回脱敏视图，限制与网页一致 |
 | GET | `/sources/instances/{id}` | 实例字段加 `schedule` 数组 |
 | GET | `/sources/instances/{id}/statistics` | 调用统计与最近明细；`hours=1` 或 `24`，默认 1 |
 | PATCH | `/sources/instances/{id}` | 复用 InstancePatch：name、enabled、fields、role、tier、autoUpdate、url、payloadB64；省略字段不改，限制与网页一致 |
