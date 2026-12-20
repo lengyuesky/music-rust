@@ -18,13 +18,21 @@ impl Sources {
             .values()
             .filter(|r| r.enabled && r.state == "ready")
             .filter_map(|r| {
+                let (scope_enabled, scope_role, scope_tier) = if platform == "tx" {
+                    (r.tx_enabled, r.tx_role, r.tx_tier)
+                } else {
+                    (r.dispatch_enabled, r.role, r.tier)
+                };
+                if !scope_enabled {
+                    return None;
+                }
                 let plugin = plugins.iter().find(|p| {
                     p.manifest.id == r.plugin_id
                         && p.enabled
                         && p.state == PluginState::Ready
                         && p.manifest.source.as_ref().is_some_and(|s| {
                             // 管理员覆盖的角色优先，否则跟随插件清单。
-                            r.role.unwrap_or(s.role) == role
+                            scope_role.unwrap_or(s.role) == role
                         })
                 })?;
                 let candidate = Candidate {
@@ -33,7 +41,7 @@ impl Sources {
                     name: r.name.clone(),
                     fingerprint: r.fingerprint.clone(),
                     role,
-                    tier: r.tier,
+                    tier: scope_tier,
                     health: HealthTier::Healthy,
                     score: 0.0,
                     hedge_delay: Duration::from_millis(400),

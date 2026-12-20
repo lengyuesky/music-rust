@@ -40,8 +40,22 @@ impl Sources {
         }
         let fields = encrypt_fields(&source.instance.fields, &input.fields, &self.0.secret_box)
             .map_err(|_| SourceError::bad_request("实例字段类型、选项或键不符合清单"))?;
-        let tier = dispatch_tier(input.tier)?.unwrap_or(MIN_TIER);
-        let role = input.role.and_then(|role| role_override(role, &plugin));
+        let base_tier = dispatch_tier(input.tier)?.unwrap_or(MIN_TIER);
+        let base_role = input.role.and_then(|role| role_override(role, &plugin));
+        let default_slot = input.dispatch.as_ref().and_then(|d| d.default.as_ref());
+        let tx_slot = input.dispatch.as_ref().and_then(|d| d.tx.as_ref());
+        let dispatch_enabled = default_slot.and_then(|s| s.enabled).unwrap_or(true);
+        let role = match default_slot.and_then(|s| s.role) {
+            Some(role) => role_override(role, &plugin),
+            None => base_role,
+        };
+        let tier = dispatch_tier(default_slot.and_then(|s| s.tier))?.unwrap_or(base_tier);
+        let tx_enabled = tx_slot.and_then(|s| s.enabled).unwrap_or(true);
+        let tx_role = match tx_slot.and_then(|s| s.role) {
+            Some(role) => role_override(role, &plugin),
+            None => role,
+        };
+        let tx_tier = dispatch_tier(tx_slot.and_then(|s| s.tier))?.unwrap_or(tier);
         let url = updates::address(input.url.as_deref())?;
         updates::validate_import(&source.instance, url.as_deref(), input.auto_update)?;
         if input.payload_b64.is_some() && url.is_some() {
@@ -83,6 +97,10 @@ impl Sources {
             update_attempts: 0,
             role,
             tier,
+            dispatch_enabled,
+            tx_enabled,
+            tx_role,
+            tx_tier,
             created_at: now,
             updated_at: now,
         };
@@ -122,6 +140,10 @@ impl Sources {
         let mut record = self.record(id)?;
         let expected = record.updated_at;
         let tier = dispatch_tier(patch.tier)?;
+        let default_slot = patch.dispatch.as_ref().and_then(|d| d.default.as_ref());
+        let tx_slot = patch.dispatch.as_ref().and_then(|d| d.tx.as_ref());
+        let default_tier = dispatch_tier(default_slot.and_then(|s| s.tier))?;
+        let tx_tier = dispatch_tier(tx_slot.and_then(|s| s.tier))?;
         if record.update_result.as_deref() == Some("checking") {
             record.update_result = Some("cancelled".into());
             record.update_error = None;
@@ -134,6 +156,28 @@ impl Sources {
         }
         if let Some(tier) = tier {
             record.tier = tier;
+        }
+        if let Some(slot) = default_slot {
+            if let Some(enabled) = slot.enabled {
+                record.dispatch_enabled = enabled;
+            }
+            if let Some(role) = slot.role {
+                record.role = role_override(role, &plugin);
+            }
+            if let Some(tier) = default_tier {
+                record.tier = tier;
+            }
+        }
+        if let Some(slot) = tx_slot {
+            if let Some(enabled) = slot.enabled {
+                record.tx_enabled = enabled;
+            }
+            if let Some(role) = slot.role {
+                record.tx_role = role_override(role, &plugin);
+            }
+            if let Some(tier) = tx_tier {
+                record.tx_tier = tier;
+            }
         }
         if patch.dispatch_only() {
             // 调度设置只影响宿主选源顺序：不装载、不验证主体，内容指纹与评分保持不变。

@@ -41,7 +41,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     catalog::SourceMetadata,
-    db::{Db, SourceInstance, SourceView, now_ms},
+    db::{Db, SourceDispatchSlot, SourceDispatchView, SourceInstance, SourceView, now_ms},
     outbound::OutboundClient,
     plugins::{
         client::CallError,
@@ -148,6 +148,37 @@ impl SourceError {
     }
 }
 
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DispatchSlotPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub role: Option<SourceRole>,
+    #[serde(default)]
+    pub tier: Option<i64>,
+}
+impl DispatchSlotPatch {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.role.is_none() && self.tier.is_none()
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DispatchPatch {
+    #[serde(default)]
+    pub default: Option<DispatchSlotPatch>,
+    #[serde(default)]
+    pub tx: Option<DispatchSlotPatch>,
+}
+impl DispatchPatch {
+    fn has_changes(&self) -> bool {
+        self.default.as_ref().is_some_and(|slot| !slot.is_empty())
+            || self.tx.as_ref().is_some_and(|slot| !slot.is_empty())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateInstance {
@@ -170,6 +201,9 @@ pub(crate) struct CreateInstance {
     /// 省略或 null 为第 1 层。
     #[serde(default)]
     pub tier: Option<i64>,
+    /// 分区调度覆盖：default 用于其他平台，tx 专用于 QQ 音乐。
+    #[serde(default)]
+    pub dispatch: Option<DispatchPatch>,
 }
 fn enabled_default() -> bool {
     true
@@ -210,10 +244,17 @@ pub(crate) struct InstancePatch {
     // 调度设置；省略或 null 不改。只改调度设置时不重装、不改内容指纹。
     pub role: Option<SourceRole>,
     pub tier: Option<i64>,
+    #[serde(default)]
+    pub dispatch: Option<DispatchPatch>,
 }
 impl InstancePatch {
     fn dispatch_only(&self) -> bool {
-        (self.role.is_some() || self.tier.is_some())
+        (self.role.is_some()
+            || self.tier.is_some()
+            || self
+                .dispatch
+                .as_ref()
+                .is_some_and(DispatchPatch::has_changes))
             && self.name.is_none()
             && self.enabled.is_none()
             && self.payload_b64.is_none()
@@ -533,14 +574,19 @@ impl Sources {
             hash.update(record.fingerprint.as_bytes());
             hash.update([u8::from(record.enabled)]);
             hash.update(serde_json::to_vec(&record.capabilities).expect("协议能力可序列化"));
-            // 调度角色与层级改变选源顺序，旧直链、换源结论和失败缓存都须作废。
+            // 调度角色、层级与单边开关改变选源顺序，旧直链、换源结论和失败缓存都须作废。
+            let encode_role = |role: Option<SourceRole>| match role {
+                None => 0,
+                Some(SourceRole::Normal) => 1,
+                Some(SourceRole::Fallback) => 2,
+            };
             hash.update([
-                match record.role {
-                    None => 0,
-                    Some(SourceRole::Normal) => 1,
-                    Some(SourceRole::Fallback) => 2,
-                },
+                encode_role(record.role),
                 record.tier,
+                u8::from(record.dispatch_enabled),
+                u8::from(record.tx_enabled),
+                encode_role(record.tx_role),
+                record.tx_tier,
             ]);
         }
         hex::encode(hash.finalize())
@@ -577,6 +623,18 @@ impl Sources {
             next_check_at: updates::next_check(r, now_ms()),
             role: r.role.unwrap_or_else(|| manifest_role(&plugin)),
             tier: r.tier,
+            dispatch: SourceDispatchView {
+                default: SourceDispatchSlot {
+                    enabled: r.dispatch_enabled,
+                    role: r.role.unwrap_or_else(|| manifest_role(&plugin)),
+                    tier: r.tier,
+                },
+                tx: SourceDispatchSlot {
+                    enabled: r.tx_enabled,
+                    role: r.tx_role.unwrap_or_else(|| manifest_role(&plugin)),
+                    tier: r.tx_tier,
+                },
+            },
             created_at: r.created_at,
             updated_at: r.updated_at,
         })

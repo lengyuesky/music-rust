@@ -5,7 +5,7 @@ declare module 'vue' { interface ComponentCustomProps extends AriaAttributes { r
 export type Quality = '128k' | '192k' | '320k' | 'flac' | 'flac24bit' | 'master' | 'atmos' | 'atmos_plus' | 'dolby'
 export interface User { id: number; name: string; isAdmin: boolean; quality: Quality; createdAt: number; credentialVersion: string }
 export interface Session { user: User; defaultPublic: boolean }
-export interface DbPoolMetrics { readOps: number; writeOps: number; readWaitMsTotal: number; writeWaitMsTotal: number; maxWaitMs: number; readExecMsTotal: number; writeExecMsTotal: number; maxExecMs: number; slowQueries: number }
+export interface DbPoolMetrics { readOps: number; writeOps: number; readWaitMsTotal: number; writeWaitMsTotal: number; maxWaitMs: number; readExecMsTotal: number; writeExecMsTotal: number; maxExecMs: number; slowQueries: number; sizeBytes?: number }
 export interface DbMetrics { main: DbPoolMetrics; cache: DbPoolMetrics }
 export interface Page<T> { items: T[]; total: number | null; hasMore: boolean }
 export interface Platform { id: string; name: string }
@@ -36,6 +36,9 @@ export type FieldRead = FieldValue | SecretRead
 export interface FieldSpec { key: string; label: string; type: 'string' | 'secret' | 'number' | 'boolean' | 'select'; required: boolean; default?: FieldValue; help?: string; options?: { value: string; label: string }[]; min?: number; max?: number }
 export interface PayloadSpec { label: string; accept: string[]; maxBytes: number; urlImport: boolean }
 export type SourceRole = 'normal' | 'fallback'
+export type DispatchScope = 'default' | 'tx'
+export interface SourceDispatchSlot { enabled: boolean; role: SourceRole; tier: number }
+export interface SourceDispatch { default: SourceDispatchSlot; tx: SourceDispatchSlot }
 export interface SourceManifest { role: SourceRole; instances: 'single' | 'multiple'; instance: { payload: PayloadSpec | null; fields: FieldSpec[] } }
 export type PluginKind = 'source' | 'platform' | 'service'
 export interface Plugin { id: string; name: string; version: string; kind: PluginKind; protocol: number; description: string; homepage: string | null; settingsSchema: FieldSpec[]; settings: Record<string, FieldRead>; source: SourceManifest | null; platform: { platforms: (Platform & { capabilities: string[] })[] } | null; service: { segment: string; rootPaths: string[]; label: string } | null; enabled: boolean; segment: string | null; rootMount: boolean; state: string; lastError: string | null; fault: boolean; manifestMissing: boolean; origin: 'index' | 'url' | 'upload' | 'local'; originUrl: string | null; installedAt: number; updatedAt: number }
@@ -43,7 +46,7 @@ export interface IndexVersion { version: string; protocol: number; url: string; 
 export interface IndexPlugin { id: string; kind: PluginKind; name: string; description: string; versions: IndexVersion[]; installed: boolean; installedVersion: string | null; installedKind: PluginKind | null; latestCompatibleVersion: string | null; updateAvailable: boolean }
 export interface IndexView { index: number; url: string; plugins: IndexPlugin[] }
 export interface Preview { confirmToken: string; expiresAt: number; plugin: { id: string; name: string; version: string; kind: PluginKind; protocol: number; description: string; origin: string; originUrl: string | null; upgrade: boolean; previousVersion: string | null; unpackedBytes: number } }
-export interface SourceInstance { id: string; pluginId: string; name: string; enabled: boolean; payloadBytes: number | null; fields: Record<string, FieldRead>; fingerprint: string; meta: Record<string, unknown>; capabilities: { platform: string; actions: string[]; qualities: Quality[] }[]; state: string; error: string | null; url: string | null; autoUpdate: boolean; lastCheckedAt: number | null; updateResult: string | null; updateError: string | null; retryAt: number | null; nextCheckAt: number | null; createdAt: number; updatedAt: number; role?: SourceRole; tier?: number }
+export interface SourceInstance { id: string; pluginId: string; name: string; enabled: boolean; payloadBytes: number | null; fields: Record<string, FieldRead>; fingerprint: string; meta: Record<string, unknown>; capabilities: { platform: string; actions: string[]; qualities: Quality[] }[]; state: string; error: string | null; url: string | null; autoUpdate: boolean; lastCheckedAt: number | null; updateResult: string | null; updateError: string | null; retryAt: number | null; nextCheckAt: number | null; createdAt: number; updatedAt: number; role?: SourceRole; tier?: number; dispatch?: SourceDispatch }
 export interface SourcePlugin { id: string; name: string; version: string; description: string; enabled: boolean; state: string; source: SourceManifest; instances: SourceInstance[] }
 export interface Schedule { platform: string; action: string; score: number; samples: number; success: number; failed: number; consecutiveFailures: number; coolingUntil: number; retryUntil: number; p50Ms: number; p95Ms: number; p99Ms: number }
 export interface CallSummary { calls: number; success: number; failed: number; cancelled: number; downgrades: number; attempts: number; durationMs: number; averageMs: number; maxMs: number; errors: Record<string, number> }

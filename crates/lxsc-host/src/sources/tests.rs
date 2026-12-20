@@ -343,6 +343,7 @@ pub(crate) fn create(plugin: &str, payload: Option<&[u8]>, key: Option<&str>) ->
         auto_update: false,
         role: None,
         tier: None,
+        dispatch: None,
     }
 }
 
@@ -2508,5 +2509,141 @@ async fn 旧media键不参与排序且限流按平台隔离并保留retry_after(
     assert!(status.retry_until >= before + 123_000 && status.retry_until <= now_ms() + 123_000);
     assert!(!sources.can_call(bad, "tx"));
     assert!(sources.can_call(bad, "wy"));
+    sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn qq音乐与其他平台调度独立生效且支持单边排除与免重装更新() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::AppState::for_test(dir.path()).await;
+    let (sources, mock) = service(
+        &state,
+        vec![manifest("multi", SourceRole::Normal, false, true, false)],
+    )
+    .await;
+    let patch = |value: serde_json::Value| serde_json::from_value::<InstancePatch>(value).unwrap();
+    let first = sources
+        .create(create("multi", Some(b"a"), None))
+        .await
+        .unwrap();
+    let second = sources
+        .create(create("multi", Some(b"b"), None))
+        .await
+        .unwrap();
+    assert!(first.dispatch.default.enabled && first.dispatch.tx.enabled);
+    assert_eq!(first.dispatch.default.tier, 1);
+    assert_eq!(first.dispatch.tx.tier, 1);
+
+    let loads_before = mock.state.lock().unwrap().loads.len();
+    let key_before = sources.cache_key();
+    let fp_before = first.fingerprint.clone();
+
+    // 在 QQ 音乐单独把 first 放第 2 层、改为兜底，其他平台完全不变。
+    let updated = sources
+        .update(
+            &first.id,
+            patch(json!({"dispatch":{"tx":{"role":"fallback","tier":2}}})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mock.state.lock().unwrap().loads.len(), loads_before);
+    assert_eq!(updated.fingerprint, fp_before);
+    assert_ne!(sources.cache_key(), key_before);
+    assert_eq!(updated.dispatch.default.role, SourceRole::Normal);
+    assert_eq!(updated.dispatch.default.tier, 1);
+    assert_eq!(updated.dispatch.tx.role, SourceRole::Fallback);
+    assert_eq!(updated.dispatch.tx.tier, 2);
+
+    let wy_normal: Vec<_> = sources
+        .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let tx_normal: Vec<_> = sources
+        .candidates("tx", SourceAction::MusicUrl, SourceRole::Normal)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let tx_fallback: Vec<_> = sources
+        .candidates("tx", SourceAction::MusicUrl, SourceRole::Fallback)
+        .into_iter()
+        .map(|c| (c.id, c.tier))
+        .collect();
+    assert_eq!(wy_normal, vec![first.id.clone(), second.id.clone()]);
+    assert_eq!(tx_normal, vec![second.id.clone()]);
+    assert_eq!(tx_fallback, vec![(first.id.clone(), 2)]);
+
+    // 在 QQ 音乐单边排除 second，仅影响 tx，不影响 wy。
+    let excluded_tx = sources
+        .update(
+            &second.id,
+            patch(json!({"dispatch":{"tx":{"enabled":false}}})),
+        )
+        .await
+        .unwrap();
+    assert!(excluded_tx.dispatch.default.enabled);
+    assert!(!excluded_tx.dispatch.tx.enabled);
+    assert!(
+        sources
+            .candidates("tx", SourceAction::MusicUrl, SourceRole::Normal)
+            .is_empty()
+    );
+    assert_eq!(
+        sources
+            .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
+            .len(),
+        2
+    );
+
+    // 在其他平台单边排除 first，仅影响 wy，不影响 tx 兜底。
+    sources
+        .update(
+            &first.id,
+            patch(json!({"dispatch":{"default":{"enabled":false}}})),
+        )
+        .await
+        .unwrap();
+    let wy_after: Vec<_> = sources
+        .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(wy_after, vec![second.id.clone()]);
+    assert_eq!(
+        sources
+            .candidates("tx", SourceAction::MusicUrl, SourceRole::Fallback)
+            .len(),
+        1
+    );
+
+    // 非法 tx 层级被拒绝且不破坏已有数据。
+    let err = sources
+        .update(&first.id, patch(json!({"dispatch":{"tx":{"tier":10}}})))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.0.code, ErrorCode::BadRequest);
+    assert_eq!(sources.record(&first.id).unwrap().tx_tier, 2);
+
+    // 新建时支持传入分区 dispatch。
+    let third = sources
+        .create(
+            serde_json::from_value(json!({
+                "pluginId": "multi",
+                "payloadB64": STANDARD.encode(b"c"),
+                "dispatch": {
+                    "default": {"enabled": true, "role": "normal", "tier": 3},
+                    "tx": {"enabled": false, "role": "fallback", "tier": 5}
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(third.dispatch.default.tier, 3);
+    assert!(!third.dispatch.tx.enabled);
+    assert_eq!(third.dispatch.tx.role, SourceRole::Fallback);
+    assert_eq!(third.dispatch.tx.tier, 5);
+
     sources.shutdown().await;
 }

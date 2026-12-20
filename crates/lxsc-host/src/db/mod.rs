@@ -24,7 +24,7 @@ pub(crate) use covers::{CoverActor, PlaylistCoverAccess, StoredCover};
 pub(crate) use library::PlaylistListScope;
 pub(crate) use playback_logs::{MAX_LOG_EVENTS, PlaybackEvent, PlaybackLog, PlaybackLogFilter};
 pub use plugins::PluginRecord;
-pub(crate) use sources::{SourceInstance, SourceView};
+pub(crate) use sources::{SourceDispatchSlot, SourceDispatchView, SourceInstance, SourceView};
 pub use storage::StorageError;
 pub use tracks::{BoardSnapshot, PreparedTracks};
 pub(crate) use url_cache::PlaybackUrl;

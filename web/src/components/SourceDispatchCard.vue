@@ -7,10 +7,10 @@ import { dispatchHighestQualities, dispatchMoveOptions, dispatchPlatforms, dispa
 const props = defineProps<{ entry: DispatchEntry; entries: DispatchEntry[]; platform: string | null; locked: boolean; saving: boolean; dragging: boolean; order?: number }>()
 const emit = defineEmits<{ move: [target: DispatchTarget]; startDrag: [event: DragEvent]; endDrag: [] }>()
 const state = computed(() => !props.entry.plugin.enabled ? 'disabled' : props.entry.plugin.state !== 'ready' ? props.entry.plugin.state : !props.entry.instance.enabled ? 'disabled' : props.entry.instance.state)
-const stateTone = computed(() => statusType(state.value))
-const unsupported = computed(() => Boolean(props.platform && !dispatchSupportsPlatform(props.entry.instance, props.platform)))
-const platforms = computed(() => dispatchPlatforms([props.entry]))
-const highestQualities = computed(() => dispatchHighestQualities(props.entry.instance, props.platform))
+const stateTone = computed(() => !props.entry.scopeEnabled ? 'default' : statusType(state.value))
+const unsupported = computed(() => Boolean(props.platform && !dispatchSupportsPlatform(props.entry.instance, props.platform, props.entry.scope)))
+const platforms = computed(() => dispatchPlatforms([props.entry], props.entry.scope))
+const highestQualities = computed(() => dispatchHighestQualities(props.entry.instance, props.platform, props.entry.scope))
 const qualityShort = computed(() => highestQualities.value.map(dispatchQualityShort).join(' / '))
 const qualityFull = computed(() => highestQualities.value.map(quality => qualityOptions.find(option => option.value === quality)?.label ?? quality).join(' / '))
 const isLossless = computed(() => highestQualities.value.some(quality => !['128k', '192k', '320k'].includes(quality)))
@@ -21,27 +21,34 @@ const issueText = computed(() => {
   return ''
 })
 const moves = computed(() => dispatchMoveOptions(props.entries, props.entry))
-const menu = computed<DropdownOption[]>(() => moves.value.flatMap((option, index) => [
-  ...(index === moves.value.length - 1 ? [{ type: 'divider' as const, key: 'divider' }] : []),
-  { key: option.key, label: `${option.label}${option.current ? '（当前）' : ''}`, disabled: props.locked || option.current },
-]))
+const menu = computed<DropdownOption[]>(() => moves.value.flatMap((option, index) => {
+  const prev = index > 0 ? moves.value[index - 1] : null
+  const divider = prev && prev.group !== option.group ? [{ type: 'divider' as const, key: `divider-${option.group}-${index}` }] : []
+  return [
+    ...divider,
+    { key: option.key, label: `${option.label}${option.current ? '（当前）' : ''}`, disabled: props.locked || option.current },
+  ]
+}))
+const positionLabel = computed(() => !props.entry.scopeEnabled
+  ? `${props.entry.scope === 'tx' ? 'QQ 音乐' : '其他平台'}不参与`
+  : `${props.entry.role === 'normal' ? '主力' : '兜底'}第 ${props.entry.tier} 层${props.order ? `第 ${props.order} 顺位` : ''}`)
 function select(key: string | number): void { const option = moves.value.find(item => item.key === key); if (option && !props.locked && !option.current) emit('move', option.target) }
 </script>
 
 <template>
   <article
     class="dispatch-card"
-    :class="[`is-${entry.role}`, { 'is-inactive': entry.inactive, 'is-unsupported': unsupported, 'is-saving': saving, 'is-dragging': dragging }]"
+    :class="[`is-${entry.role}`, { 'is-excluded': !entry.scopeEnabled, 'is-inactive': entry.inactive, 'is-unsupported': unsupported, 'is-saving': saving, 'is-dragging': dragging }]"
     tabindex="0"
     :data-dispatch-id="entry.instance.id"
     :draggable="!locked"
     :aria-busy="saving"
-    :aria-label="`${entry.instance.name || '未命名实例'}，${entry.role === 'normal' ? '主力' : '兜底'}第 ${entry.tier} 层${order ? `第 ${order} 顺位` : ''}，状态${label(state)}；拖动或使用更多操作菜单调整编排`"
+    :aria-label="`${entry.instance.name || '未命名实例'}，${positionLabel}，状态${label(state)}；拖动或使用更多操作菜单调整编排`"
     @dragstart="emit('startDrag', $event)"
     @dragend="emit('endDrag')"
   >
     <div class="dispatch-card-head">
-      <span class="dispatch-drag-handle" aria-hidden="true" title="拖动到其他泳道或层级">⠿</span>
+      <span class="dispatch-drag-handle" aria-hidden="true" :title="entry.scopeEnabled ? '拖动到其他泳道、层级或不参与区' : '拖动回主力或兜底即可恢复参与'">⠿</span>
       <span v-if="order !== undefined" class="dispatch-order-badge tabular" :title="`同层第 ${order} 个依次尝试`">#{{ order }}</span>
       <span class="dispatch-status-dot" :class="`is-${stateTone}`" :title="`状态：${label(state)}`" aria-hidden="true"></span>
       <strong class="dispatch-card-title" :title="entry.instance.name || '未命名实例'">{{ entry.instance.name || '未命名实例' }}</strong>

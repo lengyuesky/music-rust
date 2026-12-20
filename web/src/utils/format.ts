@@ -7,7 +7,7 @@ export const qualityOptions: { label: string; value: Quality }[] = [
 export function duration(ms: number): string { const seconds = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }
 export function listeningTime(ms: number): string { const minutes = Math.floor(ms / 60000); return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${minutes} 分钟` }
 export function dateTime(at?: number | null): string { return at ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(at) : '—' }
-export function size(bytes: number): string { return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MiB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${bytes} B` }
+export function size(bytes: number): string { return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(2)} GiB` : bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MiB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${bytes} B` }
 export function artists(track: Track): string { return track.artists.map(artist => artist.name).join(' / ') }
 export function artistRef(track: Track, index = 0): ArtistRef { const artist = track.artists[index] ?? { name: '未知歌手' }; return { platform: track.platform, ...artist } }
 export function albumRef(track: Track): AlbumRef | null { return track.album ? { platform: track.platform, ...track.album, artist: artists(track), cover: track.cover ?? null } : null }

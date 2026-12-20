@@ -765,9 +765,10 @@ async fn 数据库统计仅管理员可读并返回两组连接池指标() {
     .await;
     assert_eq!(status, StatusCode::OK);
     for pool in [&body["main"], &body["cache"]] {
-        for field in ["readOps", "writeOps", "slowQueries"] {
+        for field in ["readOps", "writeOps", "slowQueries", "sizeBytes"] {
             assert!(pool[field].is_number(), "缺少数据库指标字段 {field}");
         }
+        assert!(pool["sizeBytes"].as_u64().unwrap() > 0);
     }
     assert!(body["main"]["readOps"].as_u64().unwrap() > 0);
 }

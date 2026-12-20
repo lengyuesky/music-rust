@@ -1,8 +1,9 @@
 //! SQLite 连接池、事务边界、迁移与跨领域的基础数据。
 
 use std::{
+    ffi::OsString,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -22,6 +23,7 @@ use crate::secret::random_token;
 const MAIN_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_main.sql"),
     include_str!("../migrations/0002_source_dispatch.sql"),
+    include_str!("../migrations/0003_source_dispatch_scopes.sql"),
 ];
 const CACHE_MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_cache.sql")];
 const READ_CONNECTIONS: usize = 2;
@@ -44,6 +46,8 @@ pub struct DbPoolMetricsSnapshot {
     pub write_exec_ms_total: u64,
     pub max_exec_ms: u64,
     pub slow_queries: u64,
+    /// SQLite 主文件与 WAL/SHM 边车文件的实际磁盘占用字节数。
+    pub size_bytes: u64,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +56,19 @@ pub struct DbMetricsSnapshot {
     pub cache: DbPoolMetricsSnapshot,
 }
 
+fn disk_size_bytes(path: &Path) -> u64 {
+    let mut total = fs::metadata(path).map_or(0, |meta| meta.len());
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = OsString::from(path.as_os_str());
+        sidecar.push(suffix);
+        total =
+            total.saturating_add(fs::metadata(PathBuf::from(sidecar)).map_or(0, |meta| meta.len()));
+    }
+    total
+}
+
 struct Connections {
+    path: PathBuf,
     writer: Arc<Mutex<Connection>>,
     readers: [Arc<Mutex<Connection>>; READ_CONNECTIONS],
     next_reader: AtomicUsize,
@@ -79,6 +95,7 @@ impl Connections {
             write_exec_ms_total: self.write_exec_ms_total.load(Ordering::Relaxed),
             max_exec_ms: self.max_exec_ms.load(Ordering::Relaxed),
             slow_queries: self.slow_queries.load(Ordering::Relaxed),
+            size_bytes: disk_size_bytes(&self.path),
         }
     }
 
@@ -98,6 +115,7 @@ impl Connections {
             Ok(Arc::new(Mutex::new(reader)))
         };
         Ok(Self {
+            path: path.to_path_buf(),
             writer: Arc::new(Mutex::new(writer)),
             readers: [open_reader()?, open_reader()?],
             next_reader: AtomicUsize::new(0),
@@ -638,6 +656,43 @@ mod tests {
             assert!(connection.execute(statement, []).is_err(), "{statement}");
         }
         connection.execute("UPDATE source_instances SET role='fallback',tier=9", [])?;
+        Ok(())
+    }
+
+    #[test]
+    fn 音源分区调度迁移继承原角色层级并约束单边开关() -> Result<()> {
+        let mut connection = Connection::open_in_memory()?;
+        migrate(&mut connection, &MAIN_MIGRATIONS[..2], true)?;
+        connection.execute(
+            "INSERT INTO plugins(id,kind,version,origin,installed_at,updated_at)
+             VALUES ('lx','source','1.0.0','local',0,0)",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO source_instances(id,plugin_id,name,fingerprint,state,role,tier,created_at,updated_at)
+             VALUES ('src-v2','lx','旧实例','fp','ready','fallback',4,0,0)",
+            [],
+        )?;
+        migrate(&mut connection, MAIN_MIGRATIONS, true)?;
+        let row: (bool, bool, Option<String>, i64) = connection.query_row(
+            "SELECT dispatch_enabled,tx_enabled,tx_role,tx_tier FROM source_instances WHERE id='src-v2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(row, (true, true, Some("fallback".into()), 4));
+        for statement in [
+            "UPDATE source_instances SET tx_tier=0",
+            "UPDATE source_instances SET tx_tier=10",
+            "UPDATE source_instances SET tx_role='primary'",
+            "UPDATE source_instances SET dispatch_enabled=2",
+            "UPDATE source_instances SET tx_enabled=-1",
+        ] {
+            assert!(connection.execute(statement, []).is_err(), "{statement}");
+        }
+        connection.execute(
+            "UPDATE source_instances SET dispatch_enabled=0,tx_enabled=1,tx_role='normal',tx_tier=2",
+            [],
+        )?;
         Ok(())
     }
 

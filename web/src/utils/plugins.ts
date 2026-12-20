@@ -1,4 +1,4 @@
-import type { IndexPlugin, IndexVersion, Plugin, PluginKind, Quality, SourceInstance, SourcePlugin, SourceRole } from '../types'
+import type { DispatchScope, IndexPlugin, IndexVersion, Plugin, PluginKind, Quality, SourceDispatchSlot, SourceInstance, SourcePlugin, SourceRole } from '../types'
 import { platformName, qualityOptions, size } from './format'
 
 export type PluginCategory = 'sources' | 'clients'
@@ -72,7 +72,7 @@ export function installablePlugins(plugins: readonly IndexPlugin[], category: Pl
   return plugins.filter(plugin => matchesCategory(plugin.kind, category) && !plugin.installed && !installedIds.has(plugin.id) && compatibleVersions(plugin).length > 0)
 }
 
-// 播放调度：生效角色与层级缺失或非法时（如旧宿主），按插件默认角色、第 1 层处理。
+// 播放调度：按「其他平台（default）」与「QQ 音乐（tx）」两份独立编排；缺失字段时兼容旧宿主按全局角色/第 1 层回退。
 export const dispatchTiers = 9
 export function instanceRole(plugin: Pick<SourcePlugin, 'source'>, instance: Partial<Pick<SourceInstance, 'role'>>): SourceRole {
   return instance.role === 'normal' || instance.role === 'fallback' ? instance.role : plugin.source.role
@@ -81,47 +81,87 @@ export function instanceTier(instance: Partial<Pick<SourceInstance, 'tier'>>): n
   const tier = instance.tier
   return typeof tier === 'number' && Number.isInteger(tier) && tier >= 1 && tier <= dispatchTiers ? tier : 1
 }
+export function dispatchScopeSlot(plugin: Pick<SourcePlugin, 'source'>, instance: Partial<Pick<SourceInstance, 'role' | 'tier' | 'dispatch'>>, scope: DispatchScope = 'default'): SourceDispatchSlot {
+  const slot = instance.dispatch?.[scope]
+  if (slot) {
+    return {
+      enabled: typeof slot.enabled === 'boolean' ? slot.enabled : true,
+      role: slot.role === 'normal' || slot.role === 'fallback' ? slot.role : instanceRole(plugin, instance),
+      tier: typeof slot.tier === 'number' && Number.isInteger(slot.tier) && slot.tier >= 1 && slot.tier <= dispatchTiers ? slot.tier : instanceTier(instance),
+    }
+  }
+  return { enabled: true, role: instanceRole(plugin, instance), tier: instanceTier(instance) }
+}
+export function dispatchPlatformInScope(platform: string, scope: DispatchScope): boolean {
+  return scope === 'tx' ? platform === 'tx' : platform !== 'tx'
+}
+export function dispatchInstanceInScope(instance: Pick<SourceInstance, 'capabilities'>, scope: DispatchScope): boolean {
+  const musicPlatforms = instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform)
+  if (scope === 'tx') return musicPlatforms.includes('tx')
+  // 其他平台分区包含声明了任意非 tx 平台的实例，以及尚未声明取链能力的草稿/未就绪实例。
+  return !musicPlatforms.length || musicPlatforms.some(id => id !== 'tx')
+}
 export type DispatchPlugin = Pick<SourcePlugin, 'id' | 'name' | 'enabled' | 'state' | 'source'> & { instances: readonly SourceInstance[] }
-export interface DispatchEntry { plugin: DispatchPlugin; instance: SourceInstance; role: SourceRole; tier: number; inactive: string | null }
-/** 不参与取链调度的原因；与宿主候选条件一致：插件与实例均启用且就绪，并声明取链能力。 */
-export function dispatchInactiveReason(plugin: Pick<SourcePlugin, 'enabled' | 'state'>, instance: Pick<SourceInstance, 'enabled' | 'state' | 'capabilities'>): string | null {
+export interface DispatchEntry { plugin: DispatchPlugin; instance: SourceInstance; scope: DispatchScope; scopeEnabled: boolean; role: SourceRole; tier: number; inactive: string | null }
+/** 不参与取链调度的原因；与宿主候选条件一致：插件与实例均启用且就绪、当前分区未排除，并声明对应分区取链能力。 */
+export function dispatchInactiveReason(plugin: Pick<SourcePlugin, 'enabled' | 'state'>, instance: Pick<SourceInstance, 'enabled' | 'state' | 'capabilities'>, scope: DispatchScope = 'default', scopeEnabled = true): string | null {
   if (!plugin.enabled) return '插件已停用'
   if (plugin.state !== 'ready') return '插件未就绪'
   if (!instance.enabled) return '实例已停用'
   if (instance.state !== 'ready') return '实例未就绪'
-  if (!instance.capabilities.some(capability => capability.actions.includes('musicUrl'))) return '未声明取链能力'
+  if (!scopeEnabled) return scope === 'tx' ? 'QQ 音乐不参与' : '其他平台不参与'
+  if (!instance.capabilities.some(capability => capability.actions.includes('musicUrl') && dispatchPlatformInScope(capability.platform, scope))) return '未声明取链能力'
   return null
 }
 function compareDispatchEntries(a: DispatchEntry, b: DispatchEntry): number {
-  return Number(a.role === 'fallback') - Number(b.role === 'fallback') || a.tier - b.tier || a.instance.createdAt - b.instance.createdAt || (a.instance.id < b.instance.id ? -1 : a.instance.id > b.instance.id ? 1 : 0)
+  return Number(!a.scopeEnabled) - Number(!b.scopeEnabled) || Number(a.role === 'fallback') - Number(b.role === 'fallback') || a.tier - b.tier || a.instance.createdAt - b.instance.createdAt || (a.instance.id < b.instance.id ? -1 : a.instance.id > b.instance.id ? 1 : 0)
 }
-/** 主力按层级展示；同层实际先后还受音质与运行时调度影响，兜底则严格按创建时间、ID 排序。 */
-export function dispatchEntries(plugins: readonly DispatchPlugin[]): DispatchEntry[] {
-  return plugins.flatMap(plugin => plugin.instances.map(instance => ({ plugin, instance, role: instanceRole(plugin, instance), tier: instanceTier(instance), inactive: dispatchInactiveReason(plugin, instance) })))
+/** 按分区展开音源实例；主力按层级展示，兜底严格按创建时间与 ID 排序。 */
+export function dispatchEntries(plugins: readonly DispatchPlugin[], scope: DispatchScope = 'default'): DispatchEntry[] {
+  return plugins.flatMap(plugin => plugin.instances
+    .filter(instance => dispatchInstanceInScope(instance, scope))
+    .map(instance => {
+      const slot = dispatchScopeSlot(plugin, instance, scope)
+      return {
+        plugin,
+        instance,
+        scope,
+        scopeEnabled: slot.enabled,
+        role: slot.role,
+        tier: slot.tier,
+        inactive: dispatchInactiveReason(plugin, instance, scope, slot.enabled),
+      }
+    }))
     .sort(compareDispatchEntries)
 }
-export interface DispatchTarget { role: SourceRole; tier: number }
+export interface DispatchTarget { role: SourceRole; tier: number; enabled?: boolean }
 export interface DispatchTierGroup { tier: number; entries: DispatchEntry[]; activeCount: number }
 export interface DispatchLane { role: SourceRole; groups: DispatchTierGroup[]; nextTier: number | null; activeCount: number }
-export interface DispatchMoveOption { key: string; label: string; target: DispatchTarget; current: boolean }
+export interface DispatchMoveOption { key: string; label: string; target: DispatchTarget; current: boolean; group: 'tier' | 'role' | 'exclude' }
 export function dispatchNextTier(tiers: readonly number[]): number | null {
   const next = Math.max(0, ...tiers) + 1
   return next <= dispatchTiers ? next : null
 }
-export function dispatchSupportsPlatform(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null): boolean {
-  return instance.capabilities.some(capability => capability.actions.includes('musicUrl') && (!platform || capability.platform === platform))
+export function dispatchSupportsPlatform(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null, scope: DispatchScope = 'default'): boolean {
+  return instance.capabilities.some(capability => capability.actions.includes('musicUrl') && (platform ? capability.platform === platform : dispatchPlatformInScope(capability.platform, scope)))
 }
-export function dispatchParticipates(entry: DispatchEntry, platform: string | null = null): boolean { return !entry.inactive && dispatchSupportsPlatform(entry.instance, platform) }
-export function dispatchPlatforms(entries: readonly DispatchEntry[]): string[] {
+export function dispatchParticipates(entry: DispatchEntry, platform: string | null = null): boolean { return !entry.inactive && dispatchSupportsPlatform(entry.instance, platform, entry.scope) }
+export function dispatchPlatforms(entries: readonly DispatchEntry[], scope?: DispatchScope): string[] {
   const known = ['wy', 'tx', 'kw', 'kg', 'mg']
-  const platforms = [...new Set(entries.flatMap(entry => entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform)))]
+  const effectiveScope = scope ?? entries[0]?.scope
+  const platforms = [...new Set(entries.flatMap(entry => entry.instance.capabilities
+    .filter(capability => capability.actions.includes('musicUrl') && (!effectiveScope || dispatchPlatformInScope(capability.platform, effectiveScope)))
+    .map(capability => capability.platform)))]
   return platforms.sort((a, b) => (known.includes(a) ? known.indexOf(a) : known.length) - (known.includes(b) ? known.indexOf(b) : known.length) || (a < b ? -1 : a > b ? 1 : 0))
 }
-export function dispatchPlatformCounts(entries: readonly DispatchEntry[]): Record<string, number> {
+export function dispatchPlatformCounts(entries: readonly DispatchEntry[], scope?: DispatchScope): Record<string, number> {
   const counts: Record<string, number> = {}
+  const effectiveScope = scope ?? entries[0]?.scope
   for (const entry of entries) {
     if (entry.inactive) continue
-    const supported = new Set(entry.instance.capabilities.filter(capability => capability.actions.includes('musicUrl')).map(capability => capability.platform))
+    const supported = new Set(entry.instance.capabilities
+      .filter(capability => capability.actions.includes('musicUrl') && (!effectiveScope || dispatchPlatformInScope(capability.platform, effectiveScope)))
+      .map(capability => capability.platform))
     for (const id of supported) counts[id] = (counts[id] ?? 0) + 1
   }
   return counts
@@ -132,15 +172,21 @@ const shortQualityLabels: Record<Quality, string> = {
   atmos: '全景声', atmos_plus: '全景声+', dolby: '杜比',
 }
 export function dispatchQualityShort(quality: Quality): string { return shortQualityLabels[quality] ?? quality }
-export function dispatchHighestQualities(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null): Quality[] {
-  const declared = new Set(instance.capabilities.filter(capability => capability.actions.includes('musicUrl') && (!platform || capability.platform === platform)).flatMap(capability => capability.qualities))
+export function dispatchHighestQualities(instance: Pick<SourceInstance, 'capabilities'>, platform: string | null = null, scope: DispatchScope = 'default'): Quality[] {
+  const declared = new Set(instance.capabilities
+    .filter(capability => capability.actions.includes('musicUrl') && (platform ? capability.platform === platform : dispatchPlatformInScope(capability.platform, scope)))
+    .flatMap(capability => capability.qualities))
   const ranks: Record<Quality, number> = { '128k': 1, '192k': 2, '320k': 3, flac: 4, flac24bit: 5, master: 6, atmos: 6, atmos_plus: 6, dolby: 6 }
   const highest = Math.max(0, ...[...declared].map(quality => ranks[quality]))
   return qualityOptions.filter(option => declared.has(option.value) && ranks[option.value] === highest).map(option => option.value)
 }
+export function dispatchExcluded(entries: readonly DispatchEntry[]): DispatchEntry[] {
+  return entries.filter(entry => !entry.scopeEnabled).sort(compareDispatchEntries)
+}
 export function dispatchLanes(entries: readonly DispatchEntry[], platform: string | null = null): DispatchLane[] {
+  const included = entries.filter(entry => entry.scopeEnabled)
   return (['normal', 'fallback'] as const).map(role => {
-    const lane = entries.filter(entry => entry.role === role).sort(compareDispatchEntries)
+    const lane = included.filter(entry => entry.role === role).sort(compareDispatchEntries)
     const tiers = [...new Set(lane.map(entry => entry.tier))]
     const groups = tiers.map(tier => {
       const items = lane.filter(entry => entry.tier === tier)
@@ -149,22 +195,66 @@ export function dispatchLanes(entries: readonly DispatchEntry[], platform: strin
     return { role, groups, nextTier: dispatchNextTier(tiers), activeCount: groups.reduce((count, group) => count + group.activeCount, 0) }
   })
 }
-export function dispatchSummary(entries: readonly DispatchEntry[]): { total: number; normal: number; fallback: number; inactive: number } {
-  return { total: entries.length, normal: entries.filter(entry => entry.role === 'normal' && !entry.inactive).length, fallback: entries.filter(entry => entry.role === 'fallback' && !entry.inactive).length, inactive: entries.filter(entry => entry.inactive).length }
+export function dispatchSummary(entries: readonly DispatchEntry[]): { total: number; normal: number; fallback: number; excluded: number; inactive: number } {
+  return {
+    total: entries.length,
+    normal: entries.filter(entry => entry.scopeEnabled && entry.role === 'normal' && !entry.inactive).length,
+    fallback: entries.filter(entry => entry.scopeEnabled && entry.role === 'fallback' && !entry.inactive).length,
+    excluded: entries.filter(entry => !entry.scopeEnabled).length,
+    inactive: entries.filter(entry => entry.inactive).length,
+  }
 }
-export function dispatchSameTarget(entry: DispatchTarget, target: DispatchTarget): boolean { return entry.role === target.role && entry.tier === target.tier }
+export function dispatchSameTarget(entry: Pick<DispatchEntry, 'role' | 'tier' | 'scopeEnabled'> | DispatchTarget, target: DispatchTarget): boolean {
+  const entryEnabled = 'scopeEnabled' in entry ? entry.scopeEnabled : (entry.enabled ?? true)
+  const targetEnabled = target.enabled ?? true
+  if (entryEnabled !== targetEnabled) return false
+  if (!targetEnabled) return true
+  return entry.role === target.role && entry.tier === target.tier
+}
 export function dispatchMoveOptions(entries: readonly DispatchEntry[], entry: DispatchEntry): DispatchMoveOption[] {
-  const tiers = [...new Set(entries.filter(item => item.role === entry.role).map(item => item.tier))].sort((a, b) => a - b)
+  if (!entry.scopeEnabled) {
+    const restoreRoleLabel = entry.role === 'normal' ? `主力第 ${entry.tier} 层` : `兜底第 ${entry.tier} 层`
+    const altRole: SourceRole = entry.role === 'normal' ? 'fallback' : 'normal'
+    return [
+      { key: `restore:${entry.role}:${entry.tier}`, label: `恢复参与（${restoreRoleLabel}）`, target: { role: entry.role, tier: entry.tier, enabled: true }, current: false, group: 'exclude' },
+      { key: `restore:${altRole}:1`, label: altRole === 'normal' ? '恢复为主力第 1 层' : '恢复为兜底第 1 层', target: { role: altRole, tier: 1, enabled: true }, current: false, group: 'role' },
+    ]
+  }
+  const activeEntries = entries.filter(item => item.scopeEnabled)
+  const tiers = [...new Set(activeEntries.filter(item => item.role === entry.role).map(item => item.tier))].sort((a, b) => a - b)
   const next = dispatchNextTier(tiers)
   if (next !== null) tiers.push(next)
-  const targets: DispatchTarget[] = [...tiers.map(tier => ({ role: entry.role, tier })), { role: entry.role === 'normal' ? 'fallback' : 'normal', tier: entry.tier }]
-  return targets.map(target => ({ key: `${target.role}:${target.tier}`, label: target.role === entry.role ? `移到第 ${target.tier} 层` : target.role === 'normal' ? '改为主力' : '改为兜底', target, current: dispatchSameTarget(entry, target) }))
+  const tierOptions: DispatchMoveOption[] = tiers.map(tier => {
+    const target: DispatchTarget = { role: entry.role, tier, enabled: true }
+    return { key: `${target.role}:${target.tier}`, label: `移到第 ${target.tier} 层`, target, current: dispatchSameTarget(entry, target), group: 'tier' }
+  })
+  const roleTarget: DispatchTarget = { role: entry.role === 'normal' ? 'fallback' : 'normal', tier: entry.tier, enabled: true }
+  const excludeLabel = entry.scope === 'tx' ? '在 QQ 音乐中不参与' : '在其他平台中不参与'
+  return [
+    ...tierOptions,
+    { key: `${roleTarget.role}:${roleTarget.tier}`, label: roleTarget.role === 'normal' ? '改为主力' : '改为兜底', target: roleTarget, current: false, group: 'role' },
+    { key: 'exclude', label: excludeLabel, target: { role: entry.role, tier: entry.tier, enabled: false }, current: false, group: 'exclude' },
+  ]
 }
-export function dispatchWithMove(entries: readonly DispatchEntry[], move: { id: string; target: DispatchTarget } | null): DispatchEntry[] {
+export function dispatchWithMove(entries: readonly DispatchEntry[], move: { id: string; scope: DispatchScope; target: DispatchTarget } | null): DispatchEntry[] {
   if (!move) return [...entries]
-  return entries.map(entry => entry.instance.id === move.id ? { ...entry, ...move.target } : entry).sort(compareDispatchEntries)
+  return entries.map(entry => {
+    if (entry.instance.id !== move.id || entry.scope !== move.scope) return entry
+    const scopeEnabled = move.target.enabled ?? true
+    return {
+      ...entry,
+      scopeEnabled,
+      role: move.target.role,
+      tier: move.target.tier,
+      inactive: dispatchInactiveReason(entry.plugin, entry.instance, entry.scope, scopeEnabled),
+    }
+  }).sort(compareDispatchEntries)
+}
+export function dispatchPatchBody(scope: DispatchScope, target: DispatchTarget): { dispatch: Partial<Record<DispatchScope, SourceDispatchSlot>> } {
+  return { dispatch: { [scope]: { enabled: target.enabled ?? true, role: target.role, tier: target.tier } } }
 }
 export function dispatchPreview(entries: readonly DispatchEntry[]): { text: string; warning: string | null } {
+  const scope = entries[0]?.scope ?? 'default'
   const active = entries.filter(entry => !entry.inactive)
   const normal = active.filter(entry => entry.role === 'normal')
   const fallback = active.filter(entry => entry.role === 'fallback')
@@ -175,6 +265,7 @@ export function dispatchPreview(entries: readonly DispatchEntry[]): { text: stri
   }
   if (normal.length) steps.push('其他平台换源')
   if (fallback.length) steps.push(`兜底${fallback.length > 1 ? '（依次尝试）' : ''}：${fallback.map(entry => entry.instance.name).join('、')}`)
-  const warning = !active.length ? '当前没有可参与取链的音源实例，播放将无法取得音频。' : !normal.length ? '没有可用的主力音源，播放只会依次尝试兜底音源。' : null
+  const scopeText = scope === 'tx' ? ' QQ 音乐' : ''
+  const warning = !active.length ? `当前没有可参与${scopeText}取链的音源实例，播放将无法取得音频。` : !normal.length ? `没有可用的${scopeText}主力音源，播放只会依次尝试兜底音源。` : null
   return { text: steps.join(' → '), warning }
 }
