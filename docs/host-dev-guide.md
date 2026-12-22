@@ -116,7 +116,8 @@ crates/lxsc-proto/           完整协议对象、清单/索引与独立校验
 crates/lxsc-plugin-sdk/      插件服务、宿主能力客户端、Unix HTTP、配置与令牌
 crates/lxsc-outbound/
   src/lib.rs                有界响应、总期限/读空闲、逐跳重定向与响应信息
-  src/transport.rs          公网分类、DNS 固定连接、HTTP CONNECT/SOCKS 隧道
+  src/pool.rs               策略隔离短时池、主动过期/取消、请求字节与未发送体保留
+  src/transport.rs          公网分类、DNS 固定/错峰连接、HTTP CONNECT/SOCKS 隧道
   src/tests.rs              本地 DNS/连接/代理/响应体回归
 crates/lxsc-jsrt/            只由需要 JS 的插件依赖，宿主不包含 JS 引擎
 plugins/{sources,platforms,services}/<id>/  独立原生插件与各自清单
@@ -130,7 +131,7 @@ scripts/                    dx、单/双架构打包、真实包索引、最小 
 Dockerfile / docker-compose.yml / .github/workflows/  生产构建与 CI/Release
 ```
 
-宿主与 SDK 共用 `lxsc-outbound` 的目标检查与传输，不各自维护公网名单。插件控制面继续用 `plugins/client.rs` 的 Unix HTTP，不能混用外网出口。数据库查询写在 `db/<领域>.rs` 的 `impl Db` 中；子路由返回 `Router<AppState>`，Web 登记相对路径，由 `web/mod.rs` 挂到 `/web/api`，最终 TCP/Unix 入口才绑定同一状态。
+宿主与 SDK 共用 `lxsc-outbound` 的目标检查与传输，不各自维护公网名单。每跳独立取连接；新建连接重新解析并校验，既有连接仅在 scheme、目标主机/端口、私网许可和证书策略相同的池中复用。复用不触发 DNS，实际 IP 已在建立时固定校验，因此不放宽 SSRF/DNS 重绑定边界。完整读体后才归还；探测读取前缀后丢弃、音频转发取消、错误/超时/超限仍立即中止驱动。池默认空闲 15 秒主动关闭，每键 2 条、全局 32 条，最后一个 Client 释放关闭空闲连接且中止清理任务。复用上的失败最多换新连接重试一次，未写出请求可恢复原体；已写出且没有任何响应字节时仅 GET/HEAD 可克隆体允许重放，各阶段和总期限不重置。多地址只来自当次筛选结果，IPv6/IPv4 交错、约 250 ms 错峰；代理端点也使用此实现，隧道目标仍可逐地址顺序尝试。插件控制面继续用 `plugins/client.rs` 的 Unix HTTP，不能混用外网出口。数据库查询写在 `db/<领域>.rs` 的 `impl Db` 中；子路由返回 `Router<AppState>`，Web 登记相对路径，由 `web/mod.rs` 挂到 `/web/api`，最终 TCP/Unix 入口才绑定同一状态。
 
 ## 2. 登记点与完整共享状态
 
@@ -243,7 +244,7 @@ Stats 已实现 nowPlaying/played、原始历史、播放去重、网页累计�
 
 `covers.prepare` 检查目标/权限并签发绑定插件的 30 秒一次性票据，`media::serve_cover` 与 Web 共用。上传图优先；歌单无上传图取首个有已落库元数据的曲目，继续 Catalog 的本地/平台 pic/音源 pic/自定义地址回落。榜单用稳定本地图，不扫描整榜首曲。
 
-封面首选抓取、重定向校验、自定义回落（含 URL 引用）与自定义歌词统一遵循管理员的 `networkAllowPrivate` 设置：默认 `false` 时仅允许公网，显式开启后允许私网。封面磁盘缓存、旧图兜底、合并抓取的失败缓存与自定义歌词数据库缓存均按 `public` / `private` 作用域隔离；公网作用域请求固定仅公网，私网作用域仍受实时设置约束，动态切换时不会复用另一作用域的结果或失败结论。自定义歌词仍有 5 秒总期限、256 KiB 正文上限；图片校验、资源上限及客户端头隔离不变。其它外网调用依然用同一 `lxsc-outbound`，逐跳 DNS/目标检查、重定向与代理隧道不能旁路。
+封面首选抓取、重定向校验、自定义回落（含 URL 引用）与自定义歌词统一遵循管理员的 `networkAllowPrivate` 设置：默认 `false` 时仅允许公网，显式开启后允许私网。封面磁盘缓存、旧图兜底、合并抓取的失败缓存与自定义歌词数据库缓存均按 `public` / `private` 作用域隔离；公网作用域请求固定仅公网，私网作用域仍受实时设置约束，动态切换时不会复用另一作用域的结果或失败结论。自定义歌词仍有 5 秒总期限、256 KiB 正文上限；图片校验、资源上限及客户端头隔离不变。其它外网调用依然用同一 `lxsc-outbound`，逐跳连接/目标策略检查（新建时固定 DNS）、重定向与代理隧道不能旁路。
 
 ### H6：前端嵌入
 

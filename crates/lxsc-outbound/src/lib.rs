@@ -1,12 +1,19 @@
 //! 宿主与插件开发库共用的出站信任边界，不依赖 axum，也不包含 JS。
 //!
-//! 每一跳都先在本地解析、筛选目标地址，再只连接这些数字地址；受限模式下
-//! HTTP CONNECT 与 SOCKS5H 也不能把域名交给代理重新解析。允许内网时保留
-//! 开发库原有的远端解析行为。此处不是原生插件的进程级沙箱。
+//! 每一跳独立取连接；新建时在本地解析、筛选目标地址，再只连接这些数字地址。
+//! 受限模式下 HTTP CONNECT 与 SOCKS5H 也不能把域名交给代理重新解析。允许
+//! 内网时保留开发库原有的远端解析行为。此处不是原生插件的进程级沙箱。
 //!
-//! 响应体按需读取，丢弃请求 future 或响应体会中止连接驱动。总超时、并发额度
-//! 由调用方管理；本模块提供连接、响应头、读空闲三个独立的期限和可选的体上限。
+//! 短时复用的安全依据是连接建立时已校验实际 IP，既有 socket 不会触发新的 DNS
+//! 解析，不会被 DNS 重绑定改指向其它地址。池按 scheme、目标主机/端口、私网许可
+//! 和证书校验策略隔离，代理固定于 Client；自定义 Host 不影响连接与复用键。
+//! 只有完整读到响应体结尾且连接仍可用才归还；空闲项 15 秒主动关闭，每键最多 2 条、
+//! 全局最多 32 条。Client 的克隆共享池，独立 Client 不共享；全部释放即关闭空闲项。
+//!
+//! 响应体按需读取，丢弃请求 future 或未完成的响应体会中止连接驱动。总超时、并发
+//! 额度由调用方管理；本模块提供连接、响应头、读空闲三个独立期限和可选体上限。
 
+mod pool;
 mod transport;
 
 #[cfg(test)]
@@ -17,7 +24,7 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Weak},
     task::{Context, Poll},
     time::Duration,
 };
@@ -31,10 +38,11 @@ use reqwest::{
     Body as RequestBody, Method, Request, StatusCode, Url,
     header::{self, HeaderMap, HeaderValue},
 };
-use tokio::{net::lookup_host, task::JoinHandle, time::Sleep};
+use tokio::{net::lookup_host, time::Sleep};
 use url::Position;
 
-use transport::{BoxedIo, Connector, Target};
+use pool::{Activity, Connection, ConnectionTask, Key, ObservedIo, Pool, SharedBody};
+use transport::{Connector, Target};
 
 pub use transport::is_public;
 
@@ -171,10 +179,11 @@ impl Resolver for SystemResolver {
     }
 }
 
-/// 克隆共享 TLS 配置和解析器，不持有可绕过重新校验的连接池。
+/// 克隆共享解析器、TLS 配置和按安全策略隔离的短时空闲池。
 #[derive(Clone)]
 pub struct Client {
     connector: Arc<Connector>,
+    pool: Arc<Pool>,
 }
 
 impl Client {
@@ -186,11 +195,12 @@ impl Client {
     pub fn with_resolver(proxy: Option<&str>, resolver: Arc<dyn Resolver>) -> Result<Self, Error> {
         Ok(Self {
             connector: Arc::new(Connector::new(proxy, resolver)?),
+            pool: Arc::new(Pool::new(pool::Config::default())),
         })
     }
 
     /// 仅校验目标及本地解析，不建立上游连接。用于交付跳转前检查管理员的策略。
-    /// 返回值不是可供以后请求跳过解析的凭证；实际请求仍逐跳重新校验。
+    /// 返回值不是以后跳过解析的凭证；实际请求每跳独立取连接，新建时重新解析和校验。
     pub async fn validate_url(
         &self,
         url: &Url,
@@ -274,7 +284,7 @@ impl Client {
                 return Err(Error::Redirect("无法重放请求体"));
             }
             *request.url_mut() = next_url;
-            // 不下载中间正文；立即关闭此连接，下一跳再次解析和校验。
+            // 不下载中间正文；未完整读取则断开，下一跳独立取连接（新建仍解析和校验）。
             drop(response);
         }
         unreachable!("重定向循环在达到次数上限时已返回")
@@ -295,15 +305,15 @@ impl Client {
         }
         let host = HeaderValue::from_str(&url[Position::BeforeHost..Position::AfterPort])
             .map_err(|_| Error::InvalidRequest("Host 无效"))?;
-        let body = request
-            .body_mut()
-            .take()
-            .unwrap_or_else(|| RequestBody::from(Vec::new()));
-        let mut outgoing = HttpRequest::builder()
-            .method(request.method().clone())
-            .uri(&url[Position::BeforePath..Position::AfterQuery])
-            .body(body)
-            .map_err(|_| Error::InvalidRequest("请求目标无效"))?;
+        let mut replay = request.try_clone();
+        let replayable =
+            matches!(*request.method(), Method::GET | Method::HEAD) && replay.is_some();
+        let mut body = SharedBody::new(
+            request
+                .body_mut()
+                .take()
+                .unwrap_or_else(|| RequestBody::from(Vec::new())),
+        );
         let mut headers = request.headers().clone();
         for name in [
             header::CONNECTION,
@@ -323,31 +333,88 @@ impl Client {
             headers.insert(header::HOST, host);
         }
         // 不强制 Connection: close，避免明文 HTTP 上游/CDN 在容器网络栈下提前 RST。
-        // 连接不复用；读完或丢弃响应体时，ConnectionTask 仍立即中止连接驱动。
-        *outgoing.headers_mut() = headers;
-        let (mut sender, driver) = within(policy.timeouts.connect, TimeoutPhase::Connect, async {
-            let io: BoxedIo = self
-                .connector
-                .connect(
+        let key = Key::new(&url, options, policy);
+        let pooled = self.pool.take(&key);
+        let reused = pooled.is_some();
+        let mut connect_budget = policy.timeouts.connect;
+        let mut headers_budget = policy.timeouts.response_headers;
+        let mut connection = match pooled {
+            Some(connection) => connection,
+            None => {
+                self.open(
                     &target,
+                    options,
+                    policy,
+                    &mut connect_budget,
                     url.scheme() == "https",
-                    options.insecure,
-                    policy.allow_private,
                 )
-                .await?;
-            Ok(http1::handshake(TokioIo::new(io)).await?)
-        })
-        .await?;
-        let connection = ConnectionTask(tokio::spawn(async move {
-            let _ = driver.await;
-        }));
-        let response = within(
-            policy.timeouts.response_headers,
-            TimeoutPhase::ResponseHeaders,
-            async { Ok(sender.send_request(outgoing).await?) },
-        )
-        .await?;
+                .await?
+            }
+        };
+        let mut retry = reused;
+        let response = loop {
+            let before = connection.activity.snapshot();
+            let result = within_budget(&mut headers_budget, TimeoutPhase::ResponseHeaders, async {
+                // is_closed/驱动状态只是一层快照；ready 和实际发送还须处理空闲 FIN 的竞态。
+                connection.sender.ready().await?;
+                let mut outgoing = HttpRequest::builder()
+                    .method(request.method().clone())
+                    .uri(&url[Position::BeforePath..Position::AfterQuery])
+                    .body(body.attempt(connection.activity.clone()))
+                    .map_err(|_| Error::InvalidRequest("请求目标无效"))?;
+                *outgoing.headers_mut() = headers.clone();
+                Ok(connection.sender.send_request(outgoing).await?)
+            })
+            .await;
+            match result {
+                Ok(response) => break response,
+                Err(Error::Http(error)) if retry => {
+                    // 先停止旧驱动，再读最终计数并恢复请求体，不能与旧请求并行轮询。
+                    connection.stop().await;
+                    let after = connection.activity.snapshot();
+                    let unsent = after.0 == before.0;
+                    let no_response = after.1 == before.1;
+                    if unsent {
+                        if !body.rewind() {
+                            return Err(error.into());
+                        }
+                    } else if no_response && replayable && !error.is_user() {
+                        body = SharedBody::new(
+                            replay
+                                .take()
+                                .and_then(|mut request| request.body_mut().take())
+                                .unwrap_or_else(|| RequestBody::from(Vec::new())),
+                        );
+                    } else {
+                        return Err(error.into());
+                    }
+                    // 只允许复用失败触发一次全新连接；总期限和阶段预算均不重置。
+                    retry = false;
+                    connection = self
+                        .open(
+                            &target,
+                            options,
+                            policy,
+                            &mut connect_budget,
+                            url.scheme() == "https",
+                        )
+                        .await?;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let (parts, incoming) = response.into_parts();
+        let reusable = parts.status != StatusCode::SWITCHING_PROTOCOLS
+            && !parts
+                .headers
+                .get_all(header::CONNECTION)
+                .iter()
+                .any(|value| {
+                    value
+                        .as_bytes()
+                        .split(|byte| *byte == b',')
+                        .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
+                });
         let status_message = parts
             .extensions
             .get::<hyper::ext::ReasonPhrase>()
@@ -371,6 +438,7 @@ impl Client {
             body: ResponseBody {
                 inner: Some(incoming),
                 connection: Some(connection),
+                recycle: reusable.then(|| (Arc::downgrade(&self.pool), key)),
                 remaining: policy.max_body_bytes,
                 limit: policy.max_body_bytes,
                 idle: policy.timeouts.read_idle,
@@ -378,6 +446,39 @@ impl Client {
                 deadline: deadline.map(|at| Box::pin(tokio::time::sleep_until(at))),
             },
         })
+    }
+
+    async fn open(
+        &self,
+        target: &Target,
+        options: RequestOptions,
+        policy: RequestPolicy,
+        budget: &mut Option<Duration>,
+        tls: bool,
+    ) -> Result<Connection, Error> {
+        within_budget(budget, TimeoutPhase::Connect, async {
+            let activity = Arc::new(Activity::default());
+            let io = self
+                .connector
+                .connect(
+                    target,
+                    tls,
+                    options.insecure,
+                    policy.allow_private,
+                    activity.clone(),
+                )
+                .await?;
+            let (sender, driver) =
+                http1::handshake(TokioIo::new(ObservedIo::http(io, activity.clone()))).await?;
+            Ok(Connection {
+                sender,
+                task: ConnectionTask(tokio::spawn(async move {
+                    let _ = driver.await;
+                })),
+                activity,
+            })
+        })
+        .await
     }
 }
 
@@ -398,19 +499,11 @@ impl std::fmt::Debug for Response {
     }
 }
 
-struct ConnectionTask(JoinHandle<()>);
-
-impl Drop for ConnectionTask {
-    fn drop(&mut self) {
-        // JoinHandle 默认分离任务，必须显式中止才能保证丢弃响应即断开。
-        self.0.abort();
-    }
-}
-
 /// 不解压响应内容；同时实现 http_body::Body 与字节 Stream，便于有界下载和音频转发。
 pub struct ResponseBody {
     inner: Option<Incoming>,
-    connection: Option<ConnectionTask>,
+    connection: Option<Connection>,
+    recycle: Option<(Weak<Pool>, Key)>,
     remaining: Option<u64>,
     limit: Option<u64>,
     idle: Option<Duration>,
@@ -424,8 +517,20 @@ impl ResponseBody {
     fn finish(&mut self) {
         self.inner.take();
         self.connection.take();
+        self.recycle.take();
         self.timer.take();
         self.deadline.take();
+    }
+
+    fn complete(&mut self) {
+        self.inner.take();
+        if let Some(connection) = self.connection.take()
+            && let Some((weak, key)) = self.recycle.take()
+            && let Some(pool) = weak.upgrade()
+        {
+            pool.put(key, connection);
+        }
+        self.finish();
     }
 
     pub async fn next_chunk(&mut self) -> Result<Option<Bytes>, Error> {
@@ -484,6 +589,10 @@ impl Body for ResponseBody {
                         }
                     }
                     this.timer = None;
+                    // 固定长度的最后一帧也能证明 EOF；有些调用方看到 is_end_stream 后不再轮询。
+                    if this.inner.as_ref().is_some_and(Body::is_end_stream) {
+                        this.complete();
+                    }
                     return Poll::Ready(Some(Ok(frame)));
                 }
                 Poll::Ready(Some(Err(error))) => {
@@ -491,7 +600,7 @@ impl Body for ResponseBody {
                     return Poll::Ready(Some(Err(error.into())));
                 }
                 Poll::Ready(None) => {
-                    this.finish();
+                    this.complete();
                     return Poll::Ready(None);
                 }
                 Poll::Pending => {
@@ -554,6 +663,20 @@ async fn within<T>(
             .map_err(|_| Error::Timeout(phase))?,
         None => future.await,
     }
+}
+
+/// 同一跳的重试共享剩余阶段预算，不把重新连接的时间计入响应头阶段。
+async fn within_budget<T>(
+    budget: &mut Option<Duration>,
+    phase: TimeoutPhase,
+    future: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let start = tokio::time::Instant::now();
+    let result = within(*budget, phase, future).await;
+    if let Some(remaining) = budget {
+        *remaining = remaining.saturating_sub(start.elapsed());
+    }
+    result
 }
 
 fn is_redirect(status: StatusCode) -> bool {

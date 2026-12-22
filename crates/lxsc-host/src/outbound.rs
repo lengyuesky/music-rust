@@ -1,7 +1,8 @@
 //! 宿主自己的出站 HTTP 客户端，与 plugins::client 的 Unix 控制面通信分开。
 //!
-//! 目标地址策略只有 lxsc-outbound 一份实现：仅公网模式下每次重定向都在本地解析并固定
-//! 连接地址，CONNECT / SOCKS5H 也只收到已经校验的数字地址。
+//! 目标地址策略只有 lxsc-outbound 一份实现：每跳独立取连接，新建时本地解析并固定
+//! 地址，仅公网模式下 CONNECT / SOCKS5H 也只收到已校验的数字地址。
+//! 短时复用不会重新解析 DNS，且私网许可/证书策略隔离；完整读体才归还，15 秒主动过期。
 //! 代理固定取自启动配置 config.proxy；允许私网按请求读取运行时设置快照。
 //!
 //! 主要消费者：
@@ -19,7 +20,7 @@
 //! state.outbound.execute(request, RequestOptions { max_body_bytes: Some(256 * 1024),
 //! total_timeout: Some(Duration::from_secs(5)), public_only: true, ..Default::default() }).await。
 //! response.status / headers / url 均可直接读取；response.body.collect().await 返回 Bytes。
-//! 丢弃请求 future、读体 future 或响应体会中止连接驱动，不留下分离的下载任务。
+//! 丢弃请求 future、未完成的读体 future 或响应体仍会中止连接驱动，不留下分离的下载任务。
 
 use std::time::Duration;
 

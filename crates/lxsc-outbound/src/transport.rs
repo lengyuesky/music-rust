@@ -1,9 +1,14 @@
 //! 唯一的目标分类、解析固定连接与代理隧道实现；宿主和 SDK 不再各自维护。
 
 use std::{
+    future::Future,
+    io,
     net::{IpAddr, SocketAddr},
     sync::Arc,
+    time::Duration,
 };
+
+use futures_util::{StreamExt, stream::FuturesUnordered};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use percent_encoding::percent_decode_str;
@@ -18,7 +23,10 @@ use tokio_rustls::{
 };
 use url::Host;
 
-use crate::{Error, Resolver};
+use crate::{
+    Error, Resolver,
+    pool::{Activity, ObservedIo},
+};
 
 const MAX_PROXY_HEADER_BYTES: u64 = 16 * 1024;
 
@@ -156,9 +164,16 @@ impl Connector {
     }
 
     async fn tcp(&self, target: &Target, allow_private: bool) -> Result<TcpStream, Error> {
-        // TcpStream 只收到这一次解析后筛选的 SocketAddr，不存在第二次域名查询。
+        // 只传入这一次解析后筛选的 SocketAddr，竞速阶段不再接触域名。
         let addrs = self.resolve(target, allow_private).await?;
-        Ok(TcpStream::connect(addrs.as_slice()).await?)
+        Ok(
+            staggered(addrs, Duration::from_millis(250), |addr| async move {
+                let stream = TcpStream::connect(addr).await?;
+                stream.set_nodelay(true)?;
+                Ok(stream)
+            })
+            .await?,
+        )
     }
 
     pub(crate) async fn connect(
@@ -167,18 +182,25 @@ impl Connector {
         tls: bool,
         insecure: bool,
         allow_private: bool,
+        activity: Arc<Activity>,
     ) -> Result<BoxedIo, Error> {
         let mut io: BoxedIo = match &self.proxy {
-            None => Box::new(self.tcp(target, allow_private).await?),
+            None => Box::new(ObservedIo::wire(
+                Box::new(self.tcp(target, allow_private).await?),
+                activity,
+            )),
             Some(proxy) if allow_private && proxy.resolves_remotely() => {
-                self.tunnel(proxy, target).await?
+                self.tunnel(proxy, target, activity).await?
             }
             Some(proxy) => {
                 // 受限模式下连 socks5h 都只收到本地校验过的数字地址。
                 let mut last = Error::NoAddress;
                 let mut connected = None;
                 for addr in self.resolve(target, allow_private).await? {
-                    match self.tunnel(proxy, &Target::Address(addr)).await {
+                    match self
+                        .tunnel(proxy, &Target::Address(addr), activity.clone())
+                        .await
+                    {
                         Ok(io) => {
                             connected = Some(io);
                             break;
@@ -206,9 +228,17 @@ impl Connector {
         ))
     }
 
-    async fn tunnel(&self, proxy: &Proxy, target: &Target) -> Result<BoxedIo, Error> {
+    async fn tunnel(
+        &self,
+        proxy: &Proxy,
+        target: &Target,
+        activity: Arc<Activity>,
+    ) -> Result<BoxedIo, Error> {
         // 管理员配置的代理本身是可信端点，允许代理监听在本机或内网。
-        let mut io: BoxedIo = Box::new(self.tcp(&proxy.endpoint, true).await?);
+        let mut io: BoxedIo = Box::new(ObservedIo::wire(
+            Box::new(self.tcp(&proxy.endpoint, true).await?),
+            activity,
+        ));
         match &proxy.kind {
             ProxyKind::Http { tls, auth } => {
                 if *tls {
@@ -219,6 +249,81 @@ impl Connector {
             ProxyKind::Socks { auth, .. } => {
                 connect_socks_proxy(&mut io, target, auth.as_ref()).await?;
                 Ok(io)
+            }
+        }
+    }
+}
+
+/// 保留首个地址的协议族优先级，各族内部保持解析顺序，然后 IPv6/IPv4 交错。
+pub(crate) fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let first_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+    let (first, second): (Vec<_>, Vec<_>) = addrs
+        .into_iter()
+        .partition(|addr| addr.is_ipv6() == first_v6);
+    let mut first = first.into_iter();
+    let mut second = second.into_iter();
+    let mut ordered = Vec::new();
+    loop {
+        match (first.next(), second.next()) {
+            (None, None) => break,
+            (a, b) => ordered.extend(a.into_iter().chain(b)),
+        }
+    }
+    ordered
+}
+
+/// 所有尝试都在当前 future 内；首个成功或外层取消时，直接丢弃其它连接 future/socket。
+/// 注入拨号操作与间隔便于测试黑洞，不依赖公网路由或系统 SYN 重传时长。
+pub(crate) async fn staggered<T, F, Fut>(
+    addrs: Vec<SocketAddr>,
+    delay: Duration,
+    connect: F,
+) -> io::Result<T>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let total = addrs.len();
+    let mut addrs = interleave(addrs).into_iter().peekable();
+    let Some(first) = addrs.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "没有可用地址",
+        ));
+    };
+    if addrs.peek().is_none() {
+        return connect(first).await;
+    }
+    let attempts = FuturesUnordered::new();
+    let dial = |addr| {
+        let future = connect(addr);
+        async move { (addr, future.await) }
+    };
+    attempts.push(dial(first));
+    let mut attempts = attempts;
+    let mut next_start = tokio::time::Instant::now() + delay;
+    loop {
+        tokio::select! {
+            result = attempts.next() => {
+                let (addr, result) = result.expect("至少一个连接尝试进行中");
+                match result {
+                    Ok(connection) => return Ok(connection),
+                    Err(error) => {
+                        if let Some(next) = addrs.next() {
+                            // 无论其它地址是否还在等待，失败都立即启动下一个。
+                            attempts.push(dial(next));
+                            next_start = tokio::time::Instant::now() + delay;
+                        } else if attempts.is_empty() {
+                            return Err(io::Error::new(error.kind(), format!(
+                                "全部 {total} 个地址连接失败，最后一次 {addr}：{error}"
+                            )));
+                        }
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(next_start), if addrs.peek().is_some() => {
+                attempts.push(dial(addrs.next().expect("已检查剩余地址")));
+                next_start = tokio::time::Instant::now() + delay;
             }
         }
     }
