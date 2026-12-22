@@ -50,7 +50,7 @@ use crate::{
     secret::{SecretBox, decrypt_fields, encrypt_fields, random_token, redact_fields},
 };
 use backend::{Backend, PluginBackend, PluginView};
-pub(crate) use schedule::{HealthTier, ScheduleStatus};
+pub(crate) use schedule::{HealthTier, SchedulePause, ScheduleStatus};
 use schedule::{Outcome, Scheduler};
 pub(crate) use statistics::CallStatistics;
 pub(crate) use statistics::text as statistics_text;
@@ -145,6 +145,12 @@ impl SourceError {
         } else {
             Outcome::StrongFail
         }
+    }
+}
+
+impl From<SchedulePause> for SourceError {
+    fn from(_: SchedulePause) -> Self {
+        Self::unavailable()
     }
 }
 

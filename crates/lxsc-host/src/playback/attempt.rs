@@ -98,15 +98,23 @@ impl Playback {
             .0
             .sources
             .begin_call(&lane.candidate, &lane.track.platform, "musicUrl")
-            .map_err(|_| Miss {
-                failure: Failure {
-                    had_candidate: true,
-                    inconclusive: true,
-                    ..Default::default()
-                },
-                stop: true,
-                refresh: false,
-                fatal: None,
+            .map_err(|pause| {
+                // 与竞速预检查一致；半开占用或检查后进入暂停也保留诊断事件。
+                events.event(
+                    "source_paused",
+                    Some(&lane.candidate),
+                    Some(&lane.track.platform),
+                    Some(quality),
+                    false,
+                    Some("paused"),
+                    Duration::ZERO,
+                );
+                Miss {
+                    failure: Failure::paused(pause),
+                    stop: true,
+                    refresh: false,
+                    fatal: None,
+                }
             })?;
         events.event(
             "music_url_start",
@@ -201,7 +209,6 @@ impl Playback {
                 options,
                 events,
                 false,
-                created_at,
             )
             .await;
         // 只有新取链的端到端结果记分：网络/超时同样罚源，本机故障和预取不记。
@@ -314,7 +321,6 @@ impl Playback {
                 options,
                 events,
                 true,
-                cached.created_at,
             )
             .await
         {
@@ -330,6 +336,10 @@ impl Playback {
                 configuration: options.fingerprint.clone(),
                 origin_key: key.into(),
             })),
+            Err(error @ (ProbeError::DecoderUnavailable | ProbeError::Busy)) => {
+                // 本机故障不代表直链失效，保留缓存供后续请求重试。
+                Err(PlaybackError::probe(&error))
+            }
             Err(error) => {
                 let _ = self
                     .0
@@ -345,16 +355,12 @@ impl Playback {
                     Some(error.category()),
                     Duration::ZERO,
                 );
-                if matches!(error, ProbeError::DecoderUnavailable | ProbeError::Busy) {
-                    Err(PlaybackError::probe(&error))
-                } else {
-                    Ok(None)
-                }
+                Ok(None)
             }
         }
     }
 
-    // 显式传入缓存代次与取链身份，防止旧探测反馈覆盖并发的新版本。
+    // 配置代次保护共享探测，取链身份由端到端反馈单独处理。
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn probe_url(
         &self,
@@ -365,7 +371,6 @@ impl Playback {
         options: &Options,
         events: &TraceEvents,
         cached: bool,
-        _created_at: i64,
     ) -> Result<MediaInfo, ProbeError> {
         let direct = options.delivery(url) == lxsc_proto::host::MediaDelivery::Redirect;
         let key = format!(
@@ -391,33 +396,39 @@ impl Playback {
                     None,
                     Duration::ZERO,
                 );
-                let (generation, mut receiver, leader) = {
+                // 成功缓存可共享，但超时后独立启动的正式播放不能继承预取在途失败。
+                let flight_key = format!("{}:{key}", options.prefetch);
+                let mut receiver = {
                     let mut caches = self.0.caches.lock().unwrap();
-                    if let Some((generation, receiver)) = caches.inflight.get(&key) {
-                        (*generation, receiver.clone(), false)
+                    if let Some((_, receiver)) = caches.inflight.get(&flight_key) {
+                        receiver.clone()
                     } else {
                         let generation = caches.generation;
                         let (sender, receiver) = tokio::sync::watch::channel(None);
                         caches
                             .inflight
-                            .insert(key.clone(), (generation, receiver.clone()));
+                            .insert(flight_key.clone(), (generation, receiver.clone()));
                         let playback = self.clone();
                         let probe = playback.0.probe.clone();
                         let url = url.to_owned();
                         let candidate = candidate.clone();
                         let track = track.clone();
                         let options_fingerprint = options.fingerprint.clone();
+                        let prefetch = options.prefetch;
                         let caches_ref = Arc::clone(&playback.0.caches);
                         tokio::spawn(async move {
                             let _guard = ProbeFlightGuard {
                                 caches: caches_ref,
-                                key: key.clone(),
+                                key: flight_key,
                                 generation,
                             };
                             let value = probe
                                 .inspect(&url, &candidate, &track, quality, direct)
                                 .await;
-                            if playback.fingerprint() == options_fingerprint {
+                            // 预取失败不能留下会被正式播放继承的失败探测结论。
+                            if playback.fingerprint() == options_fingerprint
+                                && (!prefetch || value.is_ok())
+                            {
                                 let mut caches = playback.0.caches.lock().unwrap();
                                 if caches.generation == generation {
                                     caches.put_probe(key.clone(), value.clone(), now_ms());
@@ -425,10 +436,9 @@ impl Playback {
                             }
                             let _ = sender.send(Some(value));
                         });
-                        (generation, receiver, true)
+                        receiver
                     }
                 };
-                let _ = (generation, leader);
                 loop {
                     if let Some(value) = receiver.borrow().clone() {
                         break value;

@@ -23,7 +23,7 @@ impl std::io::Write for DownloadLogs {
 impl DownloadLogs {
     pub(crate) fn dispatch(&self) -> tracing::Dispatch {
         let logs = self.clone();
-        tracing::Dispatch::new(
+        capture_dispatch(
             tracing_subscriber::fmt()
                 .with_max_level(tracing::Level::WARN)
                 .with_ansi(false)
@@ -36,6 +36,18 @@ impl DownloadLogs {
     pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
+}
+
+/// 捕获日志的测试都从这里创建订阅者。tracing-core 只登记了一个订阅者时，首次触发的日志点
+/// 只询问当前线程；并行测试若在没有订阅者的线程上先触发，它会被全局缓存为“永不记录”，
+/// 捕获方随后丢失事件。常驻一个全量订阅者，使登记总是询问所有订阅者。
+pub(crate) fn capture_dispatch(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::Dispatch {
+    static RESIDENT: std::sync::LazyLock<tracing::Dispatch> =
+        std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+    std::sync::LazyLock::force(&RESIDENT);
+    tracing::Dispatch::new(subscriber)
 }
 
 pub(crate) fn manifest(
@@ -2361,6 +2373,23 @@ pub(crate) fn restore_schedule(sources: &Sources, candidate: &Candidate, keys: s
     let mut scheduler = sources.0.scheduler.lock().unwrap();
     assert!(scheduler.restore(&candidate.id, &raw, now_ms()));
     scheduler.retry_persist(candidate.id.clone());
+}
+
+/// 使用真实持久化格式模拟重启，不根据 retry_until 重建暂停原因。
+pub(crate) fn roundtrip_schedule(sources: &Sources, id: &str) {
+    let now = now_ms();
+    let mut scheduler = sources.0.scheduler.lock().unwrap();
+    scheduler.retry_persist(id.into());
+    let raw = scheduler
+        .drain_dirty(now)
+        .into_iter()
+        .find(|entry| entry.0 == id)
+        .unwrap()
+        .2
+        .unwrap();
+    scheduler.reset(id);
+    assert!(scheduler.restore(id, &raw, now));
+    scheduler.retry_persist(id.into());
 }
 
 /// 回退固定失败批次起点，不等待真实五秒，也不改变样本年龄或隔离期限。

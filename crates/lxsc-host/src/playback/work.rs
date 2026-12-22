@@ -1,4 +1,4 @@
-//! 相同资源准备合并；最后一个等待者取消时立刻取消取链与探测。
+//! 相同条件的准备合并；播放短暂等待在途预取，最后等待者离开即撤销准备任务。
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -66,11 +66,27 @@ impl TraceEvents {
 }
 
 type ResultValue = (Result<Selected, PlaybackError>, Vec<PlaybackEvent>);
+fn prefetch_key(track: &Track, quality: Quality, options: &Options) -> String {
+    format!("{}:{}:{}", track.host_id(), quality, options.fingerprint)
+}
 pub(super) struct Flight {
     result: watch::Sender<Option<ResultValue>>,
     waiters: AtomicUsize,
     cancel: CancellationToken,
     trace: TraceEvents,
+    // 只匹配曲目、音质和配置，不包含正式播放与预取不同的交付条件。
+    prefetch_key: Option<String>,
+}
+impl Flight {
+    fn join(&self) -> bool {
+        !self.cancel.is_cancelled()
+            && self
+                .waiters
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count > 0).then_some(count + 1)
+                })
+                .is_ok()
+    }
 }
 pub(super) type FlightMap = Arc<Mutex<HashMap<String, Arc<Flight>>>>;
 struct Waiter(Arc<Flight>, TraceEvents, bool);
@@ -102,6 +118,40 @@ impl Drop for Worker {
 }
 
 impl Playback {
+    async fn wait_for_prefetch(&self, track: &Track, quality: Quality, options: &Options) -> bool {
+        if options.ttl == 0 {
+            return false;
+        }
+        let key = prefetch_key(track, quality, options);
+        let flight = self
+            .0
+            .flights
+            .lock()
+            .unwrap()
+            .values()
+            .find(|flight| flight.prefetch_key.as_ref() == Some(&key) && flight.join())
+            .cloned();
+        let Some(flight) = flight else {
+            return false;
+        };
+        // 不把预取失败事件并入播放诊断；本等待者也保护预取免于客户端取消。
+        let _waiter = Waiter(flight.clone(), TraceEvents::default(), true);
+        let mut result = flight.result.subscribe();
+        // 外层共享任务的取消覆盖此等待，prepare 的总截止不会被额外延长。
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some((value, _)) = result.borrow_and_update().as_ref() {
+                    break value.is_ok();
+                }
+                if result.changed().await.is_err() {
+                    break false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(super) async fn resolve_shared(
         &self,
         track: Track,
@@ -121,17 +171,17 @@ impl Playback {
         );
         let (flight, leader) = {
             let mut flights = self.0.flights.lock().unwrap();
-            match flights.get(&key).filter(|f| !f.cancel.is_cancelled()) {
-                Some(flight) => {
-                    flight.waiters.fetch_add(1, Ordering::AcqRel);
-                    (flight.clone(), false)
-                }
+            match flights.get(&key).filter(|flight| flight.join()) {
+                Some(flight) => (flight.clone(), false),
                 None => {
                     let flight = Arc::new(Flight {
                         result: watch::channel(None).0,
                         waiters: AtomicUsize::new(1),
                         cancel: CancellationToken::new(),
                         trace: TraceEvents::default(),
+                        prefetch_key: options
+                            .prefetch
+                            .then(|| prefetch_key(&track, quality, &options)),
                     });
                     flights.insert(key.clone(), flight.clone());
                     (flight, true)
@@ -148,9 +198,37 @@ impl Playback {
                 flight: flight.clone(),
             };
             self.0.tasks.spawn(async move {
-                let trace=worker.flight.trace.clone();
-                let value=tokio::select!{biased;()=service.0.stop.cancelled()=>Err(PlaybackError::busy()),()=worker.flight.cancel.cancelled()=>return,value=service.resolve(track,quality,options,trace.clone())=>value};
-                worker.flight.result.send_replace(Some((value,trace.snapshot())));
+                let trace = worker.flight.trace.clone();
+                let resolve = async {
+                    if !options.prefetch
+                        && service.wait_for_prefetch(&track, quality, &options).await
+                        && let Some(selected) = service
+                            .cached_url(
+                                &track,
+                                quality,
+                                &options,
+                                &options.condition_key(&track),
+                                &trace,
+                            )
+                            .await?
+                    {
+                        return Ok(selected);
+                    }
+                    // 不继承预取的选择、评分或错误；未取到已验证缓存则正常选择。
+                    service
+                        .resolve(track, quality, options, trace.clone())
+                        .await
+                };
+                let value = tokio::select! {
+                    biased;
+                    () = service.0.stop.cancelled() => Err(PlaybackError::busy()),
+                    () = worker.flight.cancel.cancelled() => return,
+                    value = resolve => value,
+                };
+                worker
+                    .flight
+                    .result
+                    .send_replace(Some((value, trace.snapshot())));
             });
         }
         loop {

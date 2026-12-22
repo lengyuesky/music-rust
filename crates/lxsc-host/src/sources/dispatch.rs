@@ -76,14 +76,20 @@ impl Sources {
         });
         candidates
     }
+    pub(crate) fn pause(&self, candidate: &Candidate, platform: &str) -> Option<SchedulePause> {
+        if candidate.role == SourceRole::Fallback {
+            None
+        } else {
+            self.0
+                .scheduler
+                .lock()
+                .unwrap()
+                .pause(&candidate.id, platform, "musicUrl", now_ms())
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn can_call(&self, candidate: &Candidate, platform: &str) -> bool {
-        candidate.role == SourceRole::Fallback
-            || self.0.scheduler.lock().unwrap().can_call(
-                &candidate.id,
-                platform,
-                "musicUrl",
-                now_ms(),
-            )
+        self.pause(candidate, platform).is_none()
     }
 
     pub(crate) fn begin_call(
@@ -91,14 +97,13 @@ impl Sources {
         candidate: &Candidate,
         platform: &str,
         action: &str,
-    ) -> Result<ScheduleCallGuard, SourceError> {
+    ) -> Result<ScheduleCallGuard, SchedulePause> {
         let token = if candidate.role == SourceRole::Normal {
             self.0
                 .scheduler
                 .lock()
                 .unwrap()
-                .acquire(&candidate.id, platform, action, now_ms())
-                .map_err(|()| SourceError::unavailable())?
+                .acquire(&candidate.id, platform, action, now_ms())?
         } else {
             None
         };

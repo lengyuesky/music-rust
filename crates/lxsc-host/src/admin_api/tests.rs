@@ -803,7 +803,7 @@ async fn operator(f: &Fixture) {
         .unwrap();
 }
 
-/// 不依赖格式化器的级别过滤与并行测试的全局 callsite 缓存，直接捕获审计字段。
+/// 不依赖格式化器的级别过滤，直接捕获审计字段；须经 capture_dispatch 登记以免并行测试丢事件。
 struct AuditCapture {
     logs: crate::sources::tests::DownloadLogs,
     next_span: std::sync::atomic::AtomicU64,
@@ -855,7 +855,7 @@ async fn 插件操作复用领域脱敏并审计且web挂载拒绝管理员保�
     let f = Fixture::new().await;
     operator(&f).await;
     let logs = crate::sources::tests::DownloadLogs::default();
-    let dispatch = tracing::Dispatch::new(AuditCapture {
+    let dispatch = crate::sources::tests::capture_dispatch(AuditCapture {
         logs: logs.clone(),
         next_span: Default::default(),
     });
@@ -1179,7 +1179,7 @@ async fn 管理员api创建音源实例复用校验脱敏并审计() {
     f.app = crate::router::router(f.state.clone());
 
     let logs = crate::sources::tests::DownloadLogs::default();
-    let dispatch = tracing::Dispatch::new(AuditCapture {
+    let dispatch = crate::sources::tests::capture_dispatch(AuditCapture {
         logs: logs.clone(),
         next_span: Default::default(),
     });

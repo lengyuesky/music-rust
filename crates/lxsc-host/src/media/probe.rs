@@ -119,6 +119,16 @@ impl AudioProbe {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_slots(mut self, slots: usize) -> Self {
+        self.decoders = Arc::new(Semaphore::new(slots));
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn decoder_slots(&self) -> Arc<Semaphore> {
+        self.decoders.clone()
+    }
+
     pub(crate) async fn inspect(
         &self,
         url: &str,
@@ -128,6 +138,8 @@ impl AudioProbe {
         direct: bool,
     ) -> Result<MediaInfo, ProbeError> {
         let program = decoder_path(&self.program).ok_or(ProbeError::DecoderUnavailable)?;
+        // 总预算覆盖排队；截止时仍在等本机槽位，不能归因成上游超时。
+        let mut waiting_for_decoder = false;
         tokio::time::timeout(PROBE_LIMIT, async {
             let mut request = media_request(url, &track.platform, direct)?;
             request
@@ -178,7 +190,9 @@ impl AudioProbe {
             if sample.is_empty() {
                 return Err(ProbeError::InvalidAudio);
             }
-            let facts = self.decode(&program, &sample).await?;
+            let facts = self
+                .decode(&program, &sample, &mut waiting_for_decoder)
+                .await?;
             facts.complete(length, track.duration_ms)?;
             let mut hash = Sha256::new();
             for field in [
@@ -206,15 +220,29 @@ impl AudioProbe {
             })
         })
         .await
-        .map_err(|_| ProbeError::Timeout)?
+        .map_err(|_| {
+            if waiting_for_decoder {
+                ProbeError::Busy
+            } else {
+                ProbeError::Timeout
+            }
+        })?
     }
 
-    async fn decode(&self, program: &Path, sample: &[u8]) -> Result<AudioFacts, ProbeError> {
+    async fn decode(
+        &self,
+        program: &Path,
+        sample: &[u8],
+        waiting: &mut bool,
+    ) -> Result<AudioFacts, ProbeError> {
+        *waiting = true;
         let _slot = self
             .decoders
             .clone()
-            .try_acquire_owned()
+            .acquire_owned()
+            .await
             .map_err(|_| ProbeError::Busy)?;
+        *waiting = false;
         let mut command = Command::new(program);
         command
             .args([

@@ -26,6 +26,13 @@ pub(crate) enum HealthTier {
     HalfOpen,
 }
 
+/// 暂时限流不能确认失败；隔离到期但探针仍被占用也尚未恢复。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SchedulePause {
+    Backoff,
+    Quarantined,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Ignore,
@@ -54,6 +61,9 @@ struct KeyState {
     last_silent: i64,
     #[serde(default)]
     quarantine_steps: u32,
+    // retry_until 同时承载限流期限，不能用期限或历史隔离档位推断原因。
+    #[serde(default)]
+    quarantined: bool,
     #[serde(default)]
     recovered_at: i64,
 }
@@ -174,6 +184,7 @@ impl KeyState {
     fn quarantine(&mut self, now: i64) {
         let index = (self.quarantine_steps as usize).min(QUARANTINE_DELAYS.len() - 1);
         self.retry_until = now.saturating_add(QUARANTINE_DELAYS[index]);
+        self.quarantined = true;
         self.quarantine_steps = self.quarantine_steps.saturating_add(1).min(5);
     }
 
@@ -223,10 +234,27 @@ impl Scheduler {
             .is_some_and(|old| old == fingerprint)
     }
 
-    pub(crate) fn can_call(&self, id: &str, platform: &str, action: &str, now: i64) -> bool {
+    pub(crate) fn pause(
+        &self,
+        id: &str,
+        platform: &str,
+        action: &str,
+        now: i64,
+    ) -> Option<SchedulePause> {
         let key = (id.into(), platform.into(), action.into());
-        self.states.get(&key).is_none_or(|s| now >= s.retry_until)
-            && !self.probes.contains_key(&key)
+        let state = self.states.get(&key)?;
+        (now < state.retry_until || self.probes.contains_key(&key)).then_some(
+            if state.quarantined {
+                SchedulePause::Quarantined
+            } else {
+                SchedulePause::Backoff
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_call(&self, id: &str, platform: &str, action: &str, now: i64) -> bool {
+        self.pause(id, platform, action, now).is_none()
     }
 
     /// 仅半开请求需要互斥；健康请求保持原有并发能力。
@@ -236,9 +264,9 @@ impl Scheduler {
         platform: &str,
         action: &str,
         now: i64,
-    ) -> Result<Option<u64>, ()> {
-        if !self.can_call(id, platform, action, now) {
-            return Err(());
+    ) -> Result<Option<u64>, SchedulePause> {
+        if let Some(pause) = self.pause(id, platform, action, now) {
+            return Err(pause);
         }
         let key = (id.into(), platform.into(), action.into());
         if self.states.get(&key).is_some_and(|s| s.retry_until > 0) {
@@ -345,6 +373,7 @@ impl Scheduler {
             state.cooldown = 0;
             state.retry_until = 0;
             state.quarantine_steps = 0;
+            state.quarantined = false;
             state.silent = 0;
             state.last_silent = 0;
             if downgraded {
@@ -820,6 +849,64 @@ mod tests {
             restored.rank("src", "tx", "musicUrl", now + 1).1,
             HealthTier::Healthy
         );
+    }
+
+    #[test]
+    fn 限流持久化与旧格式缺字段均不误判隔离() {
+        let mut s = scheduler();
+        s.backoff("src", "wy", "musicUrl", "a", 300_000, 1000);
+        let raw = s.drain_dirty(1000).pop().unwrap().2.unwrap();
+        let mut restored = scheduler();
+        assert!(restored.restore("src", &raw, 2000));
+        assert_eq!(
+            restored.pause("src", "wy", "musicUrl", 2000),
+            Some(SchedulePause::Backoff)
+        );
+        let mut legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        // 旧 restore 曾提升隔离档位；仅凭该档位无法证明真正进入过隔离。
+        legacy["keys"][0]["quarantineSteps"] = serde_json::json!(1);
+        legacy["keys"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("quarantined");
+        assert!(restored.restore("src", &legacy.to_string(), 2000));
+        assert_eq!(
+            restored.acquire("src", "wy", "musicUrl", 2000),
+            Err(SchedulePause::Backoff)
+        );
+    }
+
+    #[test]
+    fn 隔离标记跨持久化和限流保留直到半开成功() {
+        let mut s = scheduler();
+        for n in 0..4 {
+            record(&mut s, "tx", false, 1000 + n * FAIL_GRACE);
+        }
+        let raw = s.drain_dirty(16_000).pop().unwrap().2.unwrap();
+        let mut restored = scheduler();
+        assert!(restored.restore("src", &raw, 17_000));
+        assert_eq!(
+            restored.pause("src", "tx", "musicUrl", 17_000),
+            Some(SchedulePause::Quarantined)
+        );
+        let now = restored.snapshot("src", 17_000)[0].retry_until;
+        let token = restored
+            .acquire("src", "tx", "musicUrl", now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            restored.acquire("src", "tx", "musicUrl", now),
+            Err(SchedulePause::Quarantined)
+        );
+        restored.backoff("src", "tx", "musicUrl", "a", 1000, now);
+        assert_eq!(
+            restored.pause("src", "tx", "musicUrl", now),
+            Some(SchedulePause::Quarantined)
+        );
+        record(&mut restored, "tx", true, now);
+        restored.release("src", "tx", "musicUrl", token);
+        assert_eq!(restored.pause("src", "tx", "musicUrl", now), None);
+        assert!(!restored.states.values().next().unwrap().quarantined);
     }
 
     #[test]

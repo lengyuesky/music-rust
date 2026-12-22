@@ -18,7 +18,7 @@ use super::{
 use crate::{
     db::{PlaybackEvent, SourceView, now_ms},
     settings::SourceSelection,
-    sources::{Candidate, HealthTier},
+    sources::{Candidate, HealthTier, SchedulePause},
 };
 
 #[derive(Clone)]
@@ -37,6 +37,13 @@ pub(super) struct Failure {
     pub(super) decoder_unavailable: bool,
 }
 impl Failure {
+    pub(super) fn paused(pause: SchedulePause) -> Self {
+        Self {
+            had_candidate: true,
+            inconclusive: pause == SchedulePause::Backoff,
+            ..Default::default()
+        }
+    }
     fn merge(&mut self, other: Self) {
         self.had_candidate |= other.had_candidate;
         self.inconclusive |= other.inconclusive;
@@ -633,12 +640,8 @@ impl Playback {
                 }
                 tier = Some(next);
                 failure.had_candidate = true;
-                if !self
-                    .0
-                    .sources
-                    .can_call(&lane.candidate, &lane.track.platform)
-                {
-                    failure.inconclusive = true;
+                if let Some(pause) = self.0.sources.pause(&lane.candidate, &lane.track.platform) {
+                    failure.merge(Failure::paused(pause));
                     events.event(
                         "source_paused",
                         Some(&lane.candidate),
