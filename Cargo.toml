@@ -59,3 +59,9 @@ unsafe_code = "forbid"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# 口令派生在未优化的构建里慢约十倍，会让慢速 CI 机器上的关闭期限测试超时。
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
