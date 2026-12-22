@@ -3,6 +3,7 @@ import { api, asApiError, ApiError } from '../api'
 import type { Queue, Quality, Track } from '../types'
 import { coverUrl, streamUrl } from '../utils/urls'
 import { addListeningInterval, beijingDay } from '../utils/progress'
+import { createShuffleOrder, insertShuffleKey, nextShuffleKey, prepareShuffleNext, removeShuffleKey, selectShuffleKey, stepShuffle, type ShuffleOrder } from '../utils/shuffle'
 import { onSessionReset } from './auth'
 
 export type PlayMode = 'order' | 'repeat' | 'shuffle'
@@ -30,7 +31,7 @@ audio.preload = 'none'
 audio.volume = player.volume
 audio.muted = player.muted
 export const queueReplacedNotice = shallowRef<{ label: string; count: number } | null>(null)
-interface QueueSnapshot { trackIds: string[]; tracks: Map<string, Track>; index: number; position: number; contextLabel: string }
+interface QueueSnapshot { trackIds: string[]; tracks: Map<string, Track>; index: number; position: number; contextLabel: string; keys: number[]; shuffle: ShuffleOrder }
 let previousQueue: QueueSnapshot | null = null
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 let seekTimer: ReturnType<typeof setTimeout> | undefined
@@ -62,17 +63,36 @@ let playbackGeneration = 0
 let queueVersion = 0
 let restoredPosition = 0
 let prefetchedForKey = ''
-let prefetchController: AbortController | null = null
-function abortPrefetch(): void { prefetchController?.abort(); prefetchController = null }
+let prefetch: { controller: AbortController; trackId: string; quality: Quality | '' } | null = null
+let queueKey = 0
+let queueKeys: number[] = []
+let shuffle = createShuffleOrder([], undefined)
+function resetShuffle(index = player.index): void { shuffle = createShuffleOrder(queueKeys, queueKeys[index]) }
+function replaceQueueKeys(index: number): void { queueKeys = player.trackIds.map(() => ++queueKey); resetShuffle(index) }
+function prepareNextShuffle(): void {
+  const currentId = player.trackIds[queueKeys.indexOf(shuffle.history[shuffle.cursor]!)]
+  const avoid = queueKeys.filter((_, index) => player.trackIds[index] === currentId)
+  shuffle = prepareShuffleNext(shuffle, queueKeys, Math.random, avoid)
+}
+function nextPrefetchIndex(): number {
+  if (player.mode === 'repeat' || player.index < 0) return -1
+  if (player.mode === 'order') return player.index + 1 < player.trackIds.length ? player.index + 1 : -1
+  prepareNextShuffle(); return queueKeys.indexOf(nextShuffleKey(shuffle)!)
+}
+function prefetchKey(index: number): string { return index < 0 || !player.current ? '' : `${queueKeys[player.index]}:${queueKeys[index]}:${player.quality}` }
+function abortPrefetch(): void { prefetch?.controller.abort(); prefetch = null; prefetchedForKey = '' }
+function reconcilePrefetch(): void { if (prefetchedForKey && prefetchedForKey !== prefetchKey(nextPrefetchIndex())) abortPrefetch() }
+watch(() => player.mode, () => { if (player.mode === 'shuffle') resetShuffle(); reconcilePrefetch() }, { flush: 'sync' })
+watch(() => player.quality, reconcilePrefetch, { flush: 'sync' })
 function maybePrefetchNext(): void {
   const current = player.current
-  if (!current || !player.playing || player.duration <= 30 || player.duration - player.position > 28 || player.mode !== 'order' || player.index < 0) return
-  const nextId = player.trackIds[player.index + 1]
+  if (!current || !player.playing || player.duration <= 30 || player.duration - player.position > 28) return
+  const index = nextPrefetchIndex(); const nextId = player.trackIds[index]
   if (!nextId) return
-  const key = `${current.id}:${nextId}:${player.quality}`
+  const key = prefetchKey(index)
   if (key === prefetchedForKey) return
   abortPrefetch(); prefetchedForKey = key
-  const controller = new AbortController(); prefetchController = controller
+  const controller = new AbortController(); prefetch = { controller, trackId: nextId, quality: player.quality }
   void api('/playback/prefetch', { method: 'POST', body: { trackId: nextId, quality: player.quality || undefined }, signal: controller.signal }).catch(() => undefined)
 }
 export function setSleepTimer(option: 'off' | 'track' | 15 | 30 | 60): void {
@@ -84,12 +104,14 @@ function clearSleepTimer(): void { setSleepTimer('off') }
 export async function reorderQueue(fromIndex: number, toIndex: number): Promise<void> {
   if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex < 0 || toIndex < 0 || fromIndex >= player.trackIds.length || toIndex >= player.trackIds.length || fromIndex === toIndex) return
   const [id] = player.trackIds.splice(fromIndex, 1); player.trackIds.splice(toIndex, 0, id!)
+  const [key] = queueKeys.splice(fromIndex, 1); queueKeys.splice(toIndex, 0, key!)
   const ids = [...player.trackIds]
   const tracks = ids.map(value => player.tracks.get(value)).filter((track): track is Track => Boolean(track))
   player.tracks = new Map(tracks.map(track => [track.id, track]))
   if (player.index === fromIndex) player.index = toIndex
   else if (fromIndex < player.index && toIndex >= player.index) player.index--
   else if (fromIndex > player.index && toIndex <= player.index) player.index++
+  reconcilePrefetch()
   await saveQueue()
 }
 function accrue(at = Date.now()): void {
@@ -125,6 +147,8 @@ function progress(current: ListeningSession, keepalive = false): Promise<void> {
 }
 async function finish(current: ListeningSession | null, completed: boolean): Promise<void> {
   if (!current || current.reported) return
+  // 在等待网络前占住完成上报，迟到或重复的回调不能再发一次 played。
+  if (completed) current.reported = true
   const token = generation
   const signal = queueController.signal
   try {
@@ -132,7 +156,6 @@ async function finish(current: ListeningSession | null, completed: boolean): Pro
     await progress(current)
     if (completed && token === generation && !signal.aborted) {
       await api('/stats/report', { method: 'POST', body: { trackId: current.trackId, event: 'played', client: '网页播放器', sessionKey: current.key, playedAt: current.startedAt, durationMs: Object.values(current.days).reduce((sum, value) => sum + value, 0) }, signal })
-      current.reported = true
     }
   } catch (error) { if (token === generation && !signal.aborted) reportError.value = asApiError(error) }
 }
@@ -151,6 +174,7 @@ export function resetPlayer(): void {
   audio.removeAttribute('src')
   audio.load()
   player.current = null; player.trackIds = []; player.tracks.clear(); player.index = -1; player.playing = false; player.loading = false; player.position = 0; player.duration = 0; player.quality = ''
+  replaceQueueKeys(-1)
   playbackError.value = null; reportError.value = null; player.queueOpen = false; player.lyricsOpen = false
 }
 onSessionReset(resetPlayer)
@@ -163,9 +187,13 @@ export async function restoreQueue(): Promise<void> {
   const queue = response.queue
   const metadata = queue.trackIds.length ? await api<{ items: Track[] }>('/catalog/tracks', { method: 'POST', body: { ids: queue.trackIds }, signal: queueController.signal }) : { items: [] }
   if (token !== generation || version !== queueVersion) return
+  abortPrefetch(); clearSeekTimer(); playbackGeneration++
+  stopAccruing(); const previous = session; session = null; void finish(previous, false)
+  audio.pause(); audio.removeAttribute('src'); audio.load(); player.playing = false; player.loading = false
   player.trackIds = queue.trackIds; player.tracks = new Map(metadata.items.map(track => [track.id, track])); player.index = queue.currentId ? queue.trackIds.indexOf(queue.currentId) : -1
   player.current = queue.currentId ? player.tracks.get(queue.currentId) ?? null : null
   player.position = queue.positionMs / 1000; restoredPosition = player.position; player.duration = (player.current?.durationMs ?? 0) / 1000
+  replaceQueueKeys(player.index)
 }
 export function saveQueue(): Promise<void> {
   queueSyncNotice.value = false
@@ -194,15 +222,24 @@ export async function enqueue(track: Track, next = false): Promise<void> {
   player.tracks.set(track.id, track)
   const index = next && player.index >= 0 ? player.index + 1 : player.trackIds.length
   player.trackIds.splice(index, 0, track.id)
+  const key = ++queueKey; queueKeys.splice(index, 0, key); shuffle = insertShuffleKey(shuffle, key, next)
+  reconcilePrefetch()
   await saveQueue()
 }
 export async function playTrack(track: Track, index?: number, resumePosition = 0, autoplay = true): Promise<void> {
-  abortPrefetch()
+  // 同目标同音质的预取交给正式流请求接续，不再由后续队列变化取消。
+  if (prefetch?.trackId === track.id && prefetch.quality === player.quality) { prefetch = null; prefetchedForKey = '' }
+  else abortPrefetch()
   clearSeekTimer()
   if (index === undefined) {
     index = player.trackIds.indexOf(track.id)
-    if (index < 0) { if (player.trackIds.length >= 2000) throw new Error('播放队列已满'); player.trackIds.push(track.id); index = player.trackIds.length - 1 }
+    if (index < 0) {
+      if (player.trackIds.length >= 2000) throw new Error('播放队列已满')
+      player.trackIds.push(track.id); index = player.trackIds.length - 1
+      const key = ++queueKey; queueKeys.push(key); shuffle = insertShuffleKey(shuffle, key, false)
+    }
   }
+  if (player.mode === 'shuffle' && queueKeys[index] !== undefined) shuffle = selectShuffleKey(shuffle, queueKeys[index]!)
   const token = ++playbackGeneration
   const userToken = generation
   stopAccruing(); const previous = session; session = null
@@ -225,7 +262,7 @@ export async function playTrack(track: Track, index?: number, resumePosition = 0
   }
 }
 export async function playQueueIndex(index: number): Promise<void> {
-  const id = player.trackIds[index]; if (!id) return
+  const id = player.trackIds[index]; const key = queueKeys[index]; if (!id || key === undefined) return
   const token = ++playbackGeneration
   queueVersion++
   const userToken = generation
@@ -235,6 +272,7 @@ export async function playQueueIndex(index: number): Promise<void> {
     if (token !== playbackGeneration || userToken !== generation) return
     track = response.track
   }
+  index = queueKeys.indexOf(key); if (index < 0) return
   await playTrack(track, index)
 }
 export async function playFromContext(tracks: Track[], startIndex: number, contextLabel = ''): Promise<void> {
@@ -247,12 +285,13 @@ export async function playFromContext(tracks: Track[], startIndex: number, conte
   if (changed) {
     dismissQueueReplace()
     if (player.trackIds.length) {
-      previousQueue = { trackIds: [...player.trackIds], tracks: new Map(player.tracks), index: player.index, position: player.position, contextLabel: player.contextLabel }
+      previousQueue = { trackIds: [...player.trackIds], tracks: new Map(player.tracks), index: player.index, position: player.position, contextLabel: player.contextLabel, keys: [...queueKeys], shuffle }
       queueReplacedNotice.value = { label: contextLabel || '新列表', count: ids.length }
       noticeTimer = setTimeout(dismissQueueReplace, 12000)
     }
   }
   player.trackIds = ids; player.tracks = new Map(tracks.map(track => [track.id, track])); player.contextLabel = contextLabel
+  if (changed) replaceQueueKeys(startIndex)
   await playQueueIndex(startIndex)
 }
 export async function undoQueueReplace(): Promise<void> {
@@ -262,16 +301,19 @@ export async function undoQueueReplace(): Promise<void> {
   stopAccruing(); const previous = session; session = null; void finish(previous, false)
   audio.pause(); audio.removeAttribute('src'); audio.load()
   player.trackIds = snapshot.trackIds; player.tracks = snapshot.tracks; player.index = snapshot.index; player.contextLabel = snapshot.contextLabel
+  queueKeys = snapshot.keys; shuffle = snapshot.shuffle
+  if (player.mode === 'shuffle' && shuffle.history[shuffle.cursor] !== queueKeys[snapshot.index]) resetShuffle(snapshot.index)
   player.current = snapshot.index >= 0 ? snapshot.tracks.get(snapshot.trackIds[snapshot.index]!) ?? null : null
   player.position = snapshot.position; restoredPosition = snapshot.position; player.duration = (player.current?.durationMs ?? 0) / 1000; player.loading = false; player.playing = false
   if (player.current) await playTrack(player.current, snapshot.index, snapshot.position)
-  else await saveQueue()
+  else { abortPrefetch(); await saveQueue() }
 }
 export async function playSinglePreserveQueue(track: Track): Promise<void> {
   if (player.current?.id === track.id) { await playTrack(track, player.index); return }
   if (player.trackIds.length >= 2000) throw new Error('播放队列已满')
   const index = Math.max(0, player.index + 1)
   player.trackIds.splice(index, 0, track.id); player.tracks.set(track.id, track)
+  const key = ++queueKey; queueKeys.splice(index, 0, key); shuffle = insertShuffleKey(shuffle, key, true)
   await playTrack(track, index)
 }
 export async function playAll(tracks: Track[]): Promise<void> { await playFromContext(tracks, 0) }
@@ -287,23 +329,31 @@ export async function nextTrack(direction = 1, ended = false): Promise<void> {
   let next = player.index + direction
   if (ended && player.mode === 'repeat') next = player.index
   else if (player.mode === 'shuffle') {
-    next = player.trackIds.length === 1 ? 0 : (player.index + 1 + Math.floor(Math.random() * (player.trackIds.length - 1))) % player.trackIds.length
+    if (direction >= 0) prepareNextShuffle()
+    const stepped = stepShuffle(shuffle, direction)
+    if (stepped === shuffle) return
+    shuffle = stepped; next = queueKeys.indexOf(shuffle.history[shuffle.cursor]!)
   } else if (ended && next >= player.trackIds.length) { player.playing = false; return }
   else next = (next + player.trackIds.length) % player.trackIds.length
   await playQueueIndex(next)
 }
 export async function removeQueue(index: number): Promise<void> {
   clearSeekTimer()
-  if (index < 0 || index >= player.trackIds.length) return
+  if (!Number.isInteger(index) || index < 0 || index >= player.trackIds.length) return
   const playing = !audio.paused
   queueVersion++
   player.trackIds.splice(index, 1)
+  const [key] = queueKeys.splice(index, 1); shuffle = removeShuffleKey(shuffle, key!)
   if (index === player.index) {
     playbackGeneration++
     stopAccruing(); const previous = session; session = null; void finish(previous, false)
     audio.pause(); audio.removeAttribute('src'); audio.load(); player.current = null; player.index = -1; player.position = 0; player.duration = 0; restoredPosition = 0
-    if (playing && player.trackIds.length) await playQueueIndex(Math.min(index, player.trackIds.length - 1))
+    if (playing && player.trackIds.length) {
+      if (player.mode === 'shuffle') await nextTrack()
+      else await playQueueIndex(Math.min(index, player.trackIds.length - 1))
+    }
   } else if (index < player.index) player.index--
+  reconcilePrefetch()
   await saveQueue()
 }
 export async function clearQueue(): Promise<void> {
@@ -313,6 +363,7 @@ export async function clearQueue(): Promise<void> {
   playbackGeneration++
   stopAccruing(); const previous = session; session = null; void finish(previous, false)
   audio.pause(); audio.removeAttribute('src'); audio.load(); player.current = null; player.trackIds = []; player.index = -1; player.position = 0; player.duration = 0; player.loading = false; restoredPosition = 0
+  replaceQueueKeys(-1)
   await saveQueue()
 }
 export function seek(position: number): void {
@@ -345,10 +396,12 @@ audio.addEventListener('error', () => {
   playbackError.value = new ApiError({ code: 'media_error', message: '音频加载失败，请尝试切换音质，或在“最近播放诊断”查看音源与交付原因' })
 })
 audio.addEventListener('ended', () => {
-  const token = playbackGeneration
   stopAccruing(); player.playing = false; player.loading = false; const current = session; session = null
+  void finish(current, true)
   if (player.sleepTimerMode === 'track') { clearSleepTimer(); audio.pause(); return }
-  void finish(current, true).then(() => { if (token === playbackGeneration) return nextTrack(1, true) }).catch(error => { if (token === playbackGeneration) playbackError.value = asApiError(error) })
+  // 在 ended 的同步调用链内启动下一首，网络上报不占用移动端的播放时机。
+  const switching = nextTrack(1, true); const token = playbackGeneration; const userToken = generation
+  void switching.catch(error => { if (token === playbackGeneration && userToken === generation) playbackError.value = asApiError(error) })
 })
 const mediaActions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
   play: () => { if (audio.paused) void togglePlay().catch(error => { playbackError.value = asApiError(error) }) },
