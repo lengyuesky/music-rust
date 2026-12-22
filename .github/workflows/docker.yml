@@ -43,7 +43,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # 薄 LTO 与单代码生成单元增加冷构建、链接时间，给两架构留出余量。
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -111,9 +112,81 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  gate:
+    name: 等待同一提交的主分支 CI 门禁
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: 轮询已有主分支检查并要求最新尝试成功
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_GATE_TIMEOUT_SECONDS: '3300'
+          CI_GATE_DISCOVERY_SECONDS: '300'
+          CI_GATE_POLL_SECONDS: '15'
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          deadline=$((SECONDS + CI_GATE_TIMEOUT_SECONDS))
+          discovery_elapsed=0
+          seen=false
+          while true; do
+            if (( SECONDS >= deadline )); then
+              printf '%s\n' '::error::等待同一提交的 CI 完成超过总时限，禁止发布镜像标签。' >&2
+              exit 1
+            fi
+            confirmed_missing=false
+            if ! runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$GITHUB_SHA" -f per_page=100 --paginate); then
+              printf '%s\n' '::warning::查询 CI 运行失败，稍后重试；不会放行镜像标签。' >&2
+            # 再次核对主分支、事件与完整 SHA；取最新尝试，不挑选旧成功。
+            elif ! run=$(printf '%s\n' "$runs" | jq -rs --arg sha "$GITHUB_SHA" '
+              if length == 0 or any(.[]; (.workflow_runs | type) != "array") then
+                error("CI 运行列表格式错误")
+              else
+                [.[].workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch")
+                  and .head_sha == $sha and .head_branch == "main")]
+                | max_by([(.run_started_at // .created_at), .run_number, .run_attempt])
+                | if . == null then empty else [.id, .run_attempt, .status, (.conclusion // "")] | @tsv end
+              end'); then
+              printf '%s\n' '::warning::解析 CI 运行失败，稍后重试；不会放行镜像标签。' >&2
+            elif [[ -z "$run" ]]; then
+              confirmed_missing=true
+              if [[ "$seen" == false ]] && (( discovery_elapsed >= CI_GATE_DISCOVERY_SECONDS )); then
+                printf '%s\n' '::error::始终未发现同一完整 SHA 的主分支 push 或 workflow_dispatch CI 运行；请先在 main 手动运行该检查工作流，通过后再重跑门禁。禁止发布镜像标签。' >&2
+                exit 1
+              fi
+              printf '%s\n' '尚未发现对应的主分支 CI 运行，等待其出现。'
+            else
+              seen=true
+              IFS=$'\t' read -r run_id attempt status conclusion <<< "$run"
+              printf 'CI 运行 %s，第 %s 次尝试：%s / %s\n' "$run_id" "$attempt" "$status" "$conclusion"
+              if [[ "$status" == completed ]]; then
+                if [[ "$conclusion" == success ]]; then
+                  printf '%s\n' '同一提交的最新主分支 CI 已成功，允许发布镜像标签。'
+                  exit 0
+                fi
+                printf '::error::同一提交的最新主分支 CI 未通过（%s），禁止发布镜像标签。\n' "$conclusion" >&2
+                exit 1
+              fi
+            fi
+            wait_started=$SECONDS
+            sleep "$CI_GATE_POLL_SECONDS"
+            # 只有成功查询且确实为空的等待间隔计入发现预算，API/解析故障不计入。
+            if [[ "$confirmed_missing" == true && "$seen" == false ]]; then
+              discovery_elapsed=$((discovery_elapsed + SECONDS - wait_started))
+            fi
+          done
+
   merge:
     name: 合并双架构镜像清单并发布标签
-    needs: [build]
+    needs: [build, gate]
+    # 显式状态函数允许非主分支的 skipped 门禁；构建失败、取消或门禁失败均禁止打标签。
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.gate.result == 'success' || (github.ref != 'refs/heads/main' && needs.gate.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -124,7 +197,7 @@ jobs:
       UPDATE_LATEST: ${{ github.event_name == 'push' && 'true' || inputs.update_latest }}
     steps:
       - name: 下载两份已验证 digest
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: docker-digest-*
           merge-multiple: true

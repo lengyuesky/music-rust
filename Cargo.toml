@@ -54,3 +54,8 @@ webpki-roots = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# 用薄 LTO 与单代码生成单元优化发布产物，保留默认 panic 策略。
+[profile.release]
+lto = "thin"
+codegen-units = 1

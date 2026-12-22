@@ -201,8 +201,8 @@ LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
 
 ### CI / 容器构建 / Release
 
-- [CI](.github/workflows/ci.yml)：PR、`main` / `rust-rewrite` push；格式、严格 Clippy、全工作区测试（含 FFmpeg）、两份 JS 桥和 SPA 产物一致性、全部清单与索引校验、打包工具与真实宿主解析回归。
-- [容器镜像构建](.github/workflows/docker.yml)：`main` 分支推送（自动跳过纯文档与索引更新）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验后，合并发布为 `ghcr.io/lengyuesky/music-rust` 的双架构清单（`latest`、`main`、`sha-<短哈希>` 及可选自定义标签）。
+- [CI](.github/workflows/ci.yml)：PR、`main` / `rust-rewrite` push，或无输入的手动 `workflow_dispatch`；格式、严格 Clippy、全工作区测试（含 FFmpeg）、两份 JS 桥和 SPA 产物一致性、全部清单与索引校验、打包工具与真实宿主解析回归。
+- [容器镜像构建](.github/workflows/docker.yml)：`main` 分支推送（自动跳过纯文档与索引更新）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。构建与 CI 并行，构建只按 digest 推送；两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验，并且同一完整提交 SHA、分支为 `main` 的最新 push 或手动 `workflow_dispatch` CI 尝试成功后，才合并发布双架构清单的 `latest`、`main`、`sha-<短哈希>` 及可选自定义标签，不重复运行 CI。机器人索引提交等没有自动 CI 的情况，先在 `main` 手动运行上述检查工作流，通过后再重跑门禁；API 查询或解析故障仅警告重试，不放行，也不计入确认缺少运行的发现时限。其他分支手动构建跳过该门禁。
 - [Release](.github/workflows/release.yml)：`v*` Tag 或手动指定已有 Tag；先强制 Tag 与 workspace / 六插件版本一致，再复用完整 CI。镜像 Tag 最长 128 字符，不支持 SemVer 的 `+` 构建元信息。在 `ubuntu-latest` 的 amd64 与 `ubuntu-24.04-arm` 的 arm64 原生 runner 上使用 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`，strip 并检查无解释器 / 动态库依赖。
 - 发布两个宿主二进制、六个双架构插件包、`SHA256SUMS`、`index.json` 及许可；`Dockerfile --target ci` 从 `.ci/bin/${TARGETARCH}/lxsc` 复用宿主，不重复编译。两个架构的镜像 digest 都经过 MP3 / FLAC 实际解码后才合并标签，不依赖 QEMU。
 - 已公开的版本不覆盖，只能续传草稿或发布新 Tag。稳定 Release 发布后由 `github-actions[bot]` 直接把版本合入 `main/plugins/index.json`，不经 PR。

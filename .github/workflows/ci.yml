@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, rust-rewrite]
   pull_request:
+  # 机器人推送不会触发 CI；可在主分支手动补齐同一提交的镜像门禁。
+  workflow_dispatch:
   # Release 复用同一组门禁，手动发布时按已验证的 Tag 提交检出。
   workflow_call:
     inputs:

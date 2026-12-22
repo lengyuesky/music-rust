@@ -87,7 +87,8 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    # 宿主和六插件启用薄 LTO 后分别链接，放宽原生发布构建的冷启动预算。
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -201,17 +202,17 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       - name: 汇总 amd64 宿主与六插件
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: binaries-amd64
           path: .ci/bin/amd64
       - name: 汇总 arm64 宿主与六插件
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: binaries-arm64
           path: .ci/bin/arm64
       - name: 汇总两份已验证 digest
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digest-*
           merge-multiple: true
