@@ -27,15 +27,38 @@ use super::*;
 use backend::{Operation, Platforms};
 use cache::{Fetched, Policy};
 
-struct TestClock(AtomicI64);
+struct TestClock {
+    time: Arc<AtomicI64>,
+    changed: Arc<Notify>,
+    timers: AtomicUsize,
+}
 impl Clock for TestClock {
     fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::Acquire)
+        self.time.load(Ordering::Acquire)
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let deadline = self.now_ms() + i64::try_from(duration.as_millis()).unwrap();
+        let time = self.time.clone();
+        let changed = self.changed.clone();
+        self.timers.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async move {
+            loop {
+                let notification = changed.notified();
+                tokio::pin!(notification);
+                notification.as_mut().enable();
+                if time.load(Ordering::Acquire) >= deadline {
+                    return;
+                }
+                notification.await;
+            }
+        })
     }
 }
 impl TestClock {
     fn advance(&self, milliseconds: i64) {
-        self.0.fetch_add(milliseconds, Ordering::AcqRel);
+        self.time.fetch_add(milliseconds, Ordering::AcqRel);
+        self.changed.notify_waiters();
     }
 }
 
@@ -193,7 +216,11 @@ async fn fixture(
 ) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let db = Db::open(directory.path()).await.unwrap();
-    let clock = Arc::new(TestClock(AtomicI64::new(1_700_000_000_000)));
+    let clock = Arc::new(TestClock {
+        time: Arc::new(AtomicI64::new(1_700_000_000_000)),
+        changed: Arc::new(Notify::new()),
+        timers: AtomicUsize::new(0),
+    });
     let platforms = Arc::new(MockPlatforms {
         ready: ["fa", "fb", "fc"]
             .map(|id| PlatformSpec {
@@ -280,7 +307,8 @@ fn 平台未找到保持调试日志而其他调用失败可见且不改变前�
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(move || capture.clone())
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    let dispatch = crate::sources::tests::capture_dispatch(subscriber);
+    tracing::dispatcher::with_default(&dispatch, || {
         for (code, status) in [
             (ErrorCode::NotFound, reqwest::StatusCode::NOT_FOUND),
             (ErrorCode::Upstream, reqwest::StatusCode::BAD_GATEWAY),
@@ -796,6 +824,370 @@ async fn 多平台交错合并部分失败与全部失败() {
             .is_err()
     );
     assert_eq!(fixture.platforms.count(Operation::SearchTracks), 3);
+}
+
+#[tokio::test]
+async fn 快慢平台混合按首个非空结果的宽限期返回并保留失败顺序() {
+    let fixture = fixture(all_capabilities(), |platform, operation, _| {
+        Box::pin(async move {
+            assert_eq!(operation, Operation::SearchArtists);
+            if platform != "fa" {
+                std::future::pending::<()>().await;
+            }
+            Ok(json!({"items":[artist(&platform)],"total":1,"hasMore":false}))
+        })
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move {
+            catalog
+                .search_artists(search(&["fc", "fa", "fb"], "歌手"))
+                .await
+        })
+    };
+    until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+    fixture.clock.advance(2499);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!request.is_finished());
+    fixture.clock.advance(1);
+    let result = request.await.unwrap().unwrap();
+    assert_eq!(result.page.items, [artist("fa")]);
+    assert_eq!(result.failed, ["fc", "fb"]);
+    assert_eq!(result.page.total, None);
+    // 未完成的是当前页，不能凭空宣称成功平台还有下一页。
+    assert!(!result.page.has_more);
+    assert!(fixture.catalog.0.foreground.idle());
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES - 1
+    );
+    fixture.catalog.shutdown().await;
+}
+
+#[tokio::test]
+async fn 首个平台返回空页不启动宽限期且后续非空结果才计时() {
+    let release = Arc::new(Semaphore::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let release = release.clone();
+        move |platform, operation, _| {
+            let release = release.clone();
+            Box::pin(async move {
+                assert_eq!(operation, Operation::SearchArtists);
+                match platform.as_str() {
+                    "fa" => Ok(json!({"items":[],"total":0,"hasMore":false})),
+                    "fc" => std::future::pending().await,
+                    _ => {
+                        let _released = release.acquire().await.unwrap();
+                        Ok(json!({"items":[artist(&platform)],"total":1,"hasMore":true}))
+                    }
+                }
+            })
+        }
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move {
+            catalog
+                .search_artists(search(&["fa", "fc", "fb"], "歌手"))
+                .await
+        })
+    };
+    until(|| {
+        fixture.platforms.count(Operation::SearchArtists) == 3
+            && !fixture.catalog.0.work.idle()
+            && fixture.catalog.0.cache.waiters(
+                "platform/fa/search/artists/600:{\"limit\":20,\"page\":1,\"query\":\"歌手\"}",
+            ) == 0
+    })
+    .await;
+    fixture.clock.advance(10_000);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!request.is_finished());
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 0);
+    release.add_permits(1);
+    until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+    fixture.clock.advance(2499);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!request.is_finished());
+    fixture.clock.advance(1);
+    let result = request.await.unwrap().unwrap();
+    assert_eq!(result.page.items, [artist("fb")]);
+    assert_eq!(result.failed, ["fc"]);
+    assert!(result.page.has_more);
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 2);
+    fixture.catalog.shutdown().await;
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES
+    );
+}
+
+#[tokio::test]
+async fn 失败和一直没有非空结果的平台仍等待整批完成() {
+    let release = Arc::new(Semaphore::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let release = release.clone();
+        move |platform, _, _| {
+            let release = release.clone();
+            Box::pin(async move {
+                if platform == "fa" {
+                    return Err(CatalogError::upstream("平台失败"));
+                }
+                let _released = release.acquire().await.unwrap();
+                Ok(json!({"items":[],"total":0,"hasMore":false}))
+            })
+        }
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move {
+            catalog
+                .search_artists(search(&["fa", "fb", "fc"], "歌手"))
+                .await
+        })
+    };
+    until(|| fixture.platforms.count(Operation::SearchArtists) == 3).await;
+    fixture.clock.advance(10_000);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!request.is_finished());
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 0);
+    release.add_permits(2);
+    let result = request.await.unwrap().unwrap();
+    assert!(result.page.items.is_empty());
+    assert_eq!(result.failed, ["fa"]);
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 0);
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES
+    );
+}
+
+#[tokio::test]
+async fn 流式搜索不应用宽限期且丢弃后仍取消最后等待者() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let dropped = dropped.clone();
+        move |platform, _, _| {
+            let dropped = dropped.clone();
+            Box::pin(async move {
+                if platform == "fb" {
+                    let _signal = DropSignal(dropped);
+                    std::future::pending::<()>().await;
+                }
+                Ok(page(vec![track(&platform, "one")], false))
+            })
+        }
+    })
+    .await;
+    let mut progress = fixture
+        .catalog
+        .search_progress(search(&["fa", "fb"], "歌曲"), SearchKind::Tracks)
+        .await
+        .unwrap();
+    let first = futures_util::StreamExt::next(&mut progress).await.unwrap();
+    assert_eq!(first.platform, "fa");
+    assert_eq!(first.result.unwrap().items.len(), 1);
+    fixture.clock.advance(10_000);
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 0);
+    assert_eq!(dropped.load(Ordering::Acquire), 0);
+    drop(progress);
+    until(|| dropped.load(Ordering::Acquire) == 1).await;
+    assert!(fixture.catalog.0.foreground.idle());
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES
+    );
+    fixture.catalog.shutdown().await;
+}
+
+#[tokio::test]
+async fn 宽限到期后慢平台继续写入缓存且第二次搜索直接命中() {
+    let release = Arc::new(Semaphore::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let release = release.clone();
+        move |platform, operation, _| {
+            let release = release.clone();
+            Box::pin(async move {
+                assert_eq!(operation, Operation::SearchTracks);
+                if platform == "fb" {
+                    let _released = release.acquire().await.unwrap();
+                }
+                Ok(page(vec![track(&platform, "one")], false))
+            })
+        }
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move { catalog.search_tracks(search(&["fa", "fb"], "歌曲")).await })
+    };
+    until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+    fixture.clock.advance(2500);
+    let first = request.await.unwrap().unwrap();
+    assert_eq!(
+        first.items.iter().map(Track::host_id).collect::<Vec<_>>(),
+        ["tr-fa-one"]
+    );
+    assert_eq!(first.failed, ["fb"]);
+    assert!(fixture.catalog.0.foreground.idle());
+    let key = "platform/fb/search/tracks/600:{\"limit\":20,\"page\":1,\"query\":\"歌曲\"}";
+    assert_eq!(fixture.catalog.0.cache.waiters(key), 1);
+    release.add_permits(1);
+    until(|| fixture.catalog.0.cache.peek(key).is_some()).await;
+    until(|| {
+        fixture.catalog.0.search_background.available_permits() == search::MAX_BACKGROUND_SEARCHES
+    })
+    .await;
+    let second = fixture
+        .catalog
+        .search_tracks(search(&["fa", "fb"], "歌曲"))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.items.iter().map(Track::host_id).collect::<Vec<_>>(),
+        ["tr-fa-one", "tr-fb-one"]
+    );
+    assert!(second.failed.is_empty());
+    assert_eq!(fixture.platforms.count(Operation::SearchTracks), 2);
+    assert!(fixture.catalog.track("tr-fb-one", true).await.is_ok());
+}
+
+#[tokio::test]
+async fn 客户端在宽限期内取消不会把慢平台转入后台() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let dropped = dropped.clone();
+        move |platform, _, _| {
+            let dropped = dropped.clone();
+            Box::pin(async move {
+                if platform == "fb" {
+                    let _signal = DropSignal(dropped);
+                    std::future::pending::<()>().await;
+                }
+                Ok(page(vec![track(&platform, "one")], false))
+            })
+        }
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move { catalog.search_tracks(search(&["fa", "fb"], "歌曲")).await })
+    };
+    until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    until(|| dropped.load(Ordering::Acquire) == 1).await;
+    fixture.clock.advance(2500);
+    assert_eq!(fixture.clock.timers.load(Ordering::Acquire), 1);
+    assert!(fixture.catalog.0.foreground.idle());
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES
+    );
+    assert!(
+        fixture
+            .catalog
+            .0
+            .cache
+            .peek("platform/fb/search/tracks/600:{\"limit\":20,\"page\":1,\"query\":\"歌曲\"}",)
+            .is_none()
+    );
+    fixture.catalog.shutdown().await;
+}
+
+#[tokio::test]
+async fn 退出会回收搜索后台任务并断开未完成平台() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let fixture = fixture(all_capabilities(), {
+        let dropped = dropped.clone();
+        move |platform, _, _| {
+            let dropped = dropped.clone();
+            Box::pin(async move {
+                if platform == "fb" {
+                    let _signal = DropSignal(dropped);
+                    std::future::pending::<()>().await;
+                }
+                Ok(page(vec![track(&platform, "one")], false))
+            })
+        }
+    })
+    .await;
+    let request = {
+        let catalog = fixture.catalog.clone();
+        tokio::spawn(async move { catalog.search_tracks(search(&["fa", "fb"], "歌曲")).await })
+    };
+    until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+    fixture.clock.advance(2500);
+    assert_eq!(request.await.unwrap().unwrap().failed, ["fb"]);
+    assert_eq!(dropped.load(Ordering::Acquire), 0);
+    fixture.catalog.shutdown().await;
+    assert_eq!(dropped.load(Ordering::Acquire), 1);
+    assert!(fixture.catalog.0.tasks.is_empty());
+    assert!(fixture.catalog.0.work.idle());
+    assert_eq!(
+        fixture.catalog.0.search_background.available_permits(),
+        search::MAX_BACKGROUND_SEARCHES
+    );
+}
+
+#[tokio::test]
+async fn 后台搜索到期取消且名额已满时不排队也不占前台许可() {
+    for saturated in [false, true] {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let fixture = fixture(all_capabilities(), {
+            let dropped = dropped.clone();
+            move |platform, _, _| {
+                let dropped = dropped.clone();
+                Box::pin(async move {
+                    if platform == "fb" {
+                        let _signal = DropSignal(dropped);
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(page(vec![track(&platform, "one")], false))
+                })
+            }
+        })
+        .await;
+        let reservation = saturated.then(|| {
+            fixture
+                .catalog
+                .0
+                .search_background
+                .clone()
+                .try_acquire_many_owned(u32::try_from(search::MAX_BACKGROUND_SEARCHES).unwrap())
+                .unwrap()
+        });
+        let request = {
+            let catalog = fixture.catalog.clone();
+            tokio::spawn(async move { catalog.search_tracks(search(&["fa", "fb"], "歌曲")).await })
+        };
+        until(|| fixture.clock.timers.load(Ordering::Acquire) == 1).await;
+        fixture.clock.advance(2500);
+        assert_eq!(request.await.unwrap().unwrap().failed, ["fb"]);
+        assert!(fixture.catalog.0.foreground.idle());
+        if !saturated {
+            assert_eq!(dropped.load(Ordering::Acquire), 0);
+            fixture.clock.advance(15_000);
+        }
+        until(|| dropped.load(Ordering::Acquire) == 1).await;
+        drop(reservation);
+        assert_eq!(
+            fixture.catalog.0.search_background.available_permits(),
+            search::MAX_BACKGROUND_SEARCHES
+        );
+        fixture.catalog.shutdown().await;
+    }
 }
 
 #[tokio::test]

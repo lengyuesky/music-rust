@@ -18,6 +18,12 @@ use serde_json::Value;
 
 use super::{Catalog, CatalogError, CatalogResult, admission::Permit, backend::Operation};
 
+/// 首个非空平台完成后只再等待这么久；空成功页和失败不启动计时。
+const SEARCH_GRACE: Duration = Duration::from_millis(2500);
+/// 后台只保留有界的整批等待者，实际上游仍受共享工作闸门和原截止时间约束。
+pub(super) const MAX_BACKGROUND_SEARCHES: usize = 16;
+const BACKGROUND_SEARCH_DEADLINE: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchKind {
     Tracks,
@@ -228,9 +234,32 @@ impl Catalog {
         let order = progress.platforms.clone();
         let mut pages = HashMap::new();
         let mut errors = HashMap::new();
-        while let Some(result) = progress.next().await {
+        let mut grace: Option<BoxFuture<'static, ()>> = None;
+        loop {
+            let result = tokio::select! {
+                biased;
+                _ = async {
+                    match &mut grace {
+                        Some(timer) => timer.await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    for platform in &order {
+                        if !pages.contains_key(platform) && !errors.contains_key(platform) {
+                            errors.insert(platform.clone(), CatalogError::timeout());
+                        }
+                    }
+                    self.finish_search_in_background(progress);
+                    break;
+                }
+                result = progress.next() => result,
+            };
+            let Some(result) = result else { break };
             match result.result {
                 Ok(page) => {
+                    if grace.is_none() && !page.items.is_empty() {
+                        grace = Some(self.0.clock.sleep(SEARCH_GRACE));
+                    }
                     pages.insert(result.platform, page);
                 }
                 Err(error) => {
@@ -302,6 +331,36 @@ impl Catalog {
                 .filter(|platform| errors.contains_key(platform))
                 .collect(),
         })
+    }
+
+    /// 只在宽限到期时移交原等待者，不重发请求、不改变缓存最后等待者取消语义。
+    fn finish_search_in_background(&self, progress: SearchProgress) {
+        let SearchProgress {
+            mut pending,
+            _permit,
+            ..
+        } = progress;
+        // 前台许可必须在移交时释放，后台名额用独立的、无排队信号量管理。
+        drop(_permit);
+        if pending.is_empty() || self.0.shutdown.is_cancelled() {
+            return;
+        }
+        let Ok(permit) = self.0.search_background.clone().try_acquire_owned() else {
+            tracing::debug!("搜索后台补全名额已满，取消本批未完成等待者");
+            return;
+        };
+        let catalog = self.clone();
+        let deadline = self.0.clock.sleep(BACKGROUND_SEARCH_DEADLINE);
+        self.0.tasks.spawn(async move {
+            let _permit = permit;
+            tokio::select! {
+                biased;
+                _ = catalog.0.shutdown.cancelled() => {}
+                _ = deadline => {}
+                _ = async { while pending.next().await.is_some() {} } => {}
+            }
+            // 丢弃剩余等待者会按原规则取消工作；已完成调用已写入现有缓存。
+        });
     }
 
     pub(crate) async fn search_tracks(

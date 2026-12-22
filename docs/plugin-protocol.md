@@ -593,7 +593,7 @@ X-Lxsc-Deliver: <ticket>
 | `/catalog/lyric` | `{ trackId, cachedOnly? }` | `Lyrics` |
 | `/catalog/lyric/find` | `{ artist, title }` | `{ track, lyrics: Lyrics }`；按歌手与歌名找最匹配的曲目 |
 
-`/catalog/search/tracks`：不带 `platforms` 时用管理员设置的搜索平台。`stream` 为假时返回 `{ items, failed: [platform…] }`，各平台结果按平台顺序交错合并；全部平台失败才返回错误。`stream` 为真时响应是 `application/x-ndjson`，每个平台完成即输出一行 `{ "platform": "wy", "items": […], "error": null }`；该平台失败时 `items` 为空数组，`error` 是 4.3 的错误对象（`{ "code": …, "message": … }`）。
+`/catalog/search/tracks`：不带 `platforms` 时用管理员设置的搜索平台。`stream` 为假时返回 `{ items, failed: [platform…] }`，各平台结果按平台顺序交错合并；全部平台失败才返回错误。三种非流式搜索从首个非空成功页开始等待 2.5 秒宽限期，空成功页或失败不计时；到期未完成的平台按请求顺序列入 `failed`，有分页总数的响应中 `total` 为 `null`。`hasMore` 仍只表示已成功平台还有下一页，迟到平台应重试当前页。未完成平台在独立有界后台继续写入搜索缓存（最多 16 批、移交后最多 15 秒，名额已满或宿主退出则取消）；到期前客户端主动取消不转后台。`stream` 为真时不应用宽限期，响应是 `application/x-ndjson`，每个平台完成即输出一行 `{ "platform": "wy", "items": […], "error": null }`；该平台失败时 `items` 为空数组，`error` 是 4.3 的错误对象（`{ "code": …, "message": … }`）。
 
 ### 8.4 用户资料库
 

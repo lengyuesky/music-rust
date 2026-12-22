@@ -170,6 +170,11 @@ impl CatalogError {
 
 pub(crate) trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
+
+    /// 生产使用单调时钟；领域测试可注入推进信号，无须真实等待宽限期。
+    fn sleep(&self, duration: Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
 }
 struct SystemClock;
 impl Clock for SystemClock {
@@ -256,6 +261,7 @@ struct Services {
     work: Gate,
     custom: Gate,
     board_background: Gate,
+    search_background: Arc<tokio::sync::Semaphore>,
     warm: std::sync::Mutex<boards::WarmState>,
     started: AtomicBool,
     shutdown: CancellationToken,
@@ -309,6 +315,9 @@ impl Catalog {
             work: Gate::new(32, 64),
             custom: Gate::new(8, 16),
             board_background: Gate::new(3, 32),
+            search_background: Arc::new(tokio::sync::Semaphore::new(
+                search::MAX_BACKGROUND_SEARCHES,
+            )),
             warm: std::sync::Mutex::new(boards::WarmState::default()),
             started: AtomicBool::new(false),
             shutdown,
