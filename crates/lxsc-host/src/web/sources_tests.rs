@@ -258,7 +258,14 @@ async fn 音源_web_默认主力并可修改角色且预览调度顺序() {
     assert_eq!(error["error"]["code"], "bad_request");
     let (_, _, list) = call(&app, Method::GET, "/web/api/sources", Some(&cookie), None).await;
     assert_eq!(list["items"][0]["source"]["role"], "fallback");
-    assert_eq!(list["items"][0]["instances"][1]["role"], "fallback");
+    // 列表按随机编号排列，不能按创建先后取下标。
+    let listed = list["items"][0]["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == created[1]["id"])
+        .unwrap();
+    assert_eq!(listed["role"], "fallback");
 
     let planned = |index: usize, start: serde_json::Value| {
         json!({
