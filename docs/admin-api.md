@@ -65,10 +65,10 @@
 | PATCH | `/plugins/{id}/settings` | `{ "settings": { "字段名": "值" } }`；省略保留，null 清除覆盖；返回脱敏插件 |
 | GET | `/plugins/index` | 索引与升级状态；可选 `url` 和 `mirror=false`，遵循已有出站策略 |
 | GET | `/sources` | 音源插件 `items` 及各自 `instances` |
-| POST | `/sources/instances` | 创建实例，复用 CreateInstance：pluginId 必填，支持 name、enabled、fields、role、tier、autoUpdate、url、payloadB64；返回脱敏视图，限制与网页一致 |
+| POST | `/sources/instances` | 创建实例，复用 CreateInstance：pluginId 必填，支持 name、enabled、fields、role、dispatch、autoUpdate、url、payloadB64；role 省略为主力；返回脱敏视图，限制与网页一致 |
 | GET | `/sources/instances/{id}` | 实例字段加 `schedule` 数组 |
 | GET | `/sources/instances/{id}/statistics` | 调用统计与最近明细；`hours=1` 或 `24`，默认 1 |
-| PATCH | `/sources/instances/{id}` | 复用 InstancePatch：name、enabled、fields、role、tier、autoUpdate、url、payloadB64；省略字段不改，限制与网页一致 |
+| PATCH | `/sources/instances/{id}` | 复用 InstancePatch：name、enabled、fields、role、dispatch、autoUpdate、url、payloadB64；省略字段不改，限制与网页一致 |
 | POST | `/sources/instances/{id}/test` | `{ "trackId": "真实宿主曲目 ID", "quality": "320k" }`；quality 可省略，复用指定实例实测取链 |
 | POST | `/sources/instances/{id}/reset-schedule` | 清除实例冷却与惩罚；无正文或 `{}` |
 | POST | `/sources/instances/{id}/check-update` | 检查 URL 导入脚本更新；无正文或 `{}`，无远程地址的实例返回 bad_request |

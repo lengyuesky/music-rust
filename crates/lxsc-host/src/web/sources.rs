@@ -6,14 +6,14 @@ use axum::{
     routing::{get, post},
 };
 use http::request::Parts;
-use lxsc_proto::{Empty, ErrorCode, Quality};
+use lxsc_proto::{Empty, ErrorCode, Quality, validate_platform_id};
 use serde::{Deserialize, Serialize};
 
 use super::{AdminUser, WebError, extract::WebJson};
 use crate::{
     AppState,
     db::SourceView,
-    playback::SourceTest,
+    playback::{DispatchPlan, SourceTest},
     sources::{CallStatistics, CreateInstance, InstancePatch, ScheduleStatus, SourcePlugin},
 };
 
@@ -24,6 +24,7 @@ mod tests;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/sources", get(list))
+        .route("/sources/dispatch", get(dispatch))
         .merge(
             Router::new()
                 .route("/sources/instances", post(create))
@@ -77,6 +78,28 @@ async fn list(
     Ok(Json(Plugins {
         items: state.sources.list()?,
     }))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DispatchQuery {
+    platform: String,
+    quality: Option<Quality>,
+}
+async fn dispatch(
+    State(state): State<AppState>,
+    AdminUser(_): AdminUser,
+    query: Result<Query<DispatchQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<DispatchPlan>, WebError> {
+    let query = query.ok().map(|Query(query)| query);
+    let Some(query) = query.filter(|query| validate_platform_id(&query.platform)) else {
+        return Err(WebError::new(
+            ErrorCode::BadRequest,
+            "调度预览需要合法的 platform，quality 须为标准音质",
+        ));
+    };
+    Ok(Json(
+        state.playback.dispatch_plan(&query.platform, query.quality),
+    ))
 }
 async fn detail(
     State(state): State<AppState>,

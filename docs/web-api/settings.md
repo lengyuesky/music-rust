@@ -46,7 +46,7 @@
 | `searchSources` | 字符串数组 | `["wy","tx","kw","kg","mg"]` | 去重、保序；当前就绪声明的平台子集；未显式配置时追加自定义平台 |
 | `streamMode` | 枚举字符串 | `"redirect"` | `redirect` / `force_redirect` / `proxy` |
 | `sourceSelection` | 枚举字符串 | `"quality"` | `quality` / `speed` |
-| `sourceConcurrency` | 整数 | `3` | 1–10；同一调度层内同时在途的取链＋验证上限 |
+| `sourceConcurrency` | 整数 | `3` | 1–10；主力音源同时在途的取链＋验证上限 |
 | `coverMode` | 枚举字符串 | `"redirect"` | `redirect` / `proxy` |
 | `customLyricsURL` | 字符串 | `"https://api.lrc.cx/lyrics"` | 空串关闭，否则为公网 HTTP(S) 模板，最长 2048 字节 |
 | `customCoverURL` | 字符串 | `"https://api.lrc.cx/cover"` | 同上 |

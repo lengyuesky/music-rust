@@ -312,7 +312,10 @@ async fn 真实插件链路完成跳转代理换平台兜底重启与音源元�
         &cookie,
         Method::PATCH,
         &format!("/sources/instances/{chksz}"),
-        Some(json!({"fields":{"apiKey":"local-test-api-key"}})),
+        Some(json!({
+            "fields":{"apiKey":"local-test-api-key"},
+            "dispatch":{"default":{"role":"fallback"},"tx":{"role":"fallback"}}
+        })),
     )
     .await?;
     assert_eq!(fallback["fields"]["apiKey"]["isSet"], true);

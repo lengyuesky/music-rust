@@ -4,6 +4,7 @@ mod admission;
 mod attempt;
 mod cache;
 mod delivery;
+mod plan;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -54,11 +55,14 @@ use admission::Admission;
 pub(crate) use admission::AdmissionPermit;
 use cache::Caches;
 use delivery::PrepareLogGuard;
+pub(crate) use plan::DispatchPlan;
 pub(crate) use tickets::AudioTicket;
 use tickets::Tickets;
 use work::{Flight, FlightMap, TraceEvents};
 
 pub(crate) const PREPARE_LIMIT: Duration = Duration::from_secs(30);
+/// 有兜底时主力与换源合计可用的时间，剩余的准备预算留给兜底。
+pub(super) const NORMAL_LIMIT: Duration = Duration::from_secs(15);
 pub(super) const ATTEMPT_LIMIT: Duration = Duration::from_secs(8);
 pub(super) const CROSS_LIMIT: Duration = Duration::from_secs(5);
 pub(super) const QUALITY_GRACE: Duration = Duration::from_secs(1);
@@ -168,6 +172,7 @@ pub(super) struct Options {
     secure: bool,
     head: bool,
     prefetch: bool,
+    normal_limit: Duration,
     gate: Arc<tokio::sync::Semaphore>,
 }
 impl Options {
@@ -341,6 +346,7 @@ impl Playback {
             secure: context.secure,
             head: context.method == Method::HEAD,
             prefetch: false,
+            normal_limit: NORMAL_LIMIT,
             gate: Arc::new(tokio::sync::Semaphore::new(
                 values.source_concurrency as usize,
             )),
@@ -422,6 +428,7 @@ impl Playback {
                 secure: false,
                 head: false,
                 prefetch: true,
+                normal_limit: NORMAL_LIMIT,
                 gate: Arc::new(tokio::sync::Semaphore::new(1)),
             };
             let selected = self

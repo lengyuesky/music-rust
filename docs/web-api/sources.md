@@ -7,6 +7,7 @@
 | 方法 | 路径 | 响应 |
 |---|---|---|
 | GET | `/sources` | `{"items":[音源插件]}`，包括清单能力及实例列表 |
+| GET | `/sources/dispatch?platform=wy&quality=flac` | [调度预览](#调度预览)：此刻播放该平台歌曲时各音源的先后 |
 | POST | `/sources/instances` | 新建实例，返回实例对象，HTTP 200 |
 | GET | `/sources/instances/{id}` | 实例对象，附加 `schedule` 数组 |
 | PATCH | `/sources/instances/{id}` | 更新实例，返回实例对象 |
@@ -30,15 +31,16 @@
   "payloadB64": "主体内容的标准 Base64",
   "fields": {},
   "autoUpdate": false,
-  "role": "normal",
-  "tier": 1
+  "role": "normal"
 }
 ```
 
 - `pluginId` 必填，`name` 可省略或提交空/纯空白字符串。名称去除首尾空白及控制字符，最多 200 字符；清洗后非空的名称优先作为管理员自定义别名。
 - 创建时名称留空，装载成功后使用已脱敏的 `meta.name`（如洛雪脚本的 `@name`）；元数据名称为空或尚未装载（`unconfigured`、`waiting_plugin` 等）时，回落到插件清单名称。
 - `enabled` 默认 true，`fields` 默认空对象，`autoUpdate` 默认 false。
-- `role` 可选 `normal`（主力）或 `fallback`（兜底），省略或 null 跟随插件清单的 `source.role`；提交值与清单角色相同时按“跟随清单”保存。`tier` 可选 1–9 的整数调度层级，省略或 null 为 1。非法角色、非整数或越界层级返回 400 `bad_request`。
+- `role` 可选 `normal`（主力）或 `fallback`（兜底），省略或 null 为主力。兜底只由管理员指定，插件清单的 `source.role` 不影响调度。非法角色返回 400 `bad_request`。
+- `dispatch` 可选，分别设置两个分区：`tx` 用于 QQ 音乐，`default` 用于其他平台。每个分区可带 `enabled`（是否参与该分区调度，默认 true）和 `role`，例如 `{"tx":{"enabled":false},"default":{"role":"fallback"}}`。`default.role` 优先于顶层 `role`；创建时 `tx.role` 省略则与 `default` 相同。
+- 旧版的 `tier`（调度层级）已取消，顶层或分区内提交时忽略，不报错。
 - `payloadB64` 与创建时的 `url` 互斥；主体按插件清单的 `payload.maxBytes` 检查，不能为空。创建及编辑 JSON 上限为 64 MiB，这不是解码后主体上限。
 - `url` 必须是完整 HTTP(S) 地址，最长 4096 字节，不允许用户名、密码或片段；插件须声明 `payload.urlImport=true`。下载同样遵守安全出站和清单主体上限。
 - `autoUpdate=true` 要求有来源 URL。首次 URL 导入会保存本日检查状态，避免立即重复自动检查。
@@ -59,7 +61,7 @@ PATCH 使用同样的可编辑字段，但没有 `pluginId`：
 - 提交清洗后非空的 `name` 时，使用该自定义别名，本次重新装载也不会覆盖它。
 - 提交 `name:""` 或纯空白名称时恢复自动识别：重新装载后使用新 `meta.name`，未重装时使用当前 `meta.name`，为空则回落到插件清单名称。元数据必须先脱敏再用于命名，最终名称同样清洗并限制为 200 字符。
 
-`role`、`tier` 省略或 null 时保持原值；提交与插件清单相同的角色即恢复跟随清单。只提交 `role` 和/或 `tier` 的编辑只更新调度设置：不重新装载或验证主体，不改变 `fingerprint`，不清除评分、冷却与暂停，`unconfigured`、`waiting_plugin`、`load_failed` 等状态保持不变；它同样推进 `updatedAt`，因此与其他编辑一样会取消进行中的来源检查。与其他字段一起提交时，随整次编辑一同生效或失败。调度设置变化会作废播放侧的直链、换源结论和失败缓存，下次播放立即按新顺序选源。
+`role`、`dispatch` 及分区内各键省略或 null 时保持原值；顶层 `role` 只改 `default` 分区，修改 QQ 音乐分区须提交 `dispatch.tx`。只提交 `role` 和/或 `dispatch` 的编辑只更新调度设置：不重新装载或验证主体，不改变 `fingerprint`，不清除评分、冷却与暂停，`unconfigured`、`waiting_plugin`、`load_failed` 等状态保持不变；它同样推进 `updatedAt`，因此与其他编辑一样会取消进行中的来源检查。与其他字段一起提交时，随整次编辑一同生效或失败。调度设置变化会作废播放侧的直链、换源结论和失败缓存，下次播放立即按新顺序选源。
 
 `fields` 按键合并，省略 secret 保留已有密文，值为 null 时删除该覆盖值。网页返回的 `{"isSet":true}` 不是可写入的密钥，不应原样提交。`url:""` 清除来源 URL，省略或 null 不改 URL；清除 URL 时应同时提交 `autoUpdate:false`。
 
@@ -90,13 +92,16 @@ PATCH 使用同样的可编辑字段，但没有 `pluginId`：
   "retryAt": null,
   "nextCheckAt": null,
   "role": "fallback",
-  "tier": 1,
+  "dispatch": {
+    "default": {"enabled": true, "role": "fallback"},
+    "tx": {"enabled": true, "role": "fallback"}
+  },
   "createdAt": 1700000000000,
   "updatedAt": 1700000000000
 }
 ```
 
-所有时间为 Unix 毫秒；`payloadBytes` 只报告长度。`role` 是生效角色（管理员覆盖优先，否则为插件清单角色，清单角色见插件对象的 `source.role`），`tier` 是调度层级。状态包括 `unconfigured`、`waiting_plugin`、`ready`、`disabled`、`load_failed`；插件崩溃或停用时撤销运行句柄，重新 Ready 后装载全部已启用实例。
+所有时间为 Unix 毫秒；`payloadBytes` 只报告长度。`dispatch` 是两个分区的调度设置，顶层 `role` 等于 `dispatch.default.role`；角色由管理员指定，与插件对象的 `source.role`（清单声明）无关。状态包括 `unconfigured`、`waiting_plugin`、`ready`、`disabled`、`load_failed`；插件崩溃或停用时撤销运行句柄，重新 Ready 后装载全部已启用实例。
 
 `updateResult` 可为 `checking`、`unchanged`、`updated`、`failed`、`cancelled` 或 null。检查开始前持久预占尝试，异常退出仍保留预算；下载期间管理员编辑导致 CAS 冲突时，不覆盖新配置。检查失败返回已持久化的 `failed` 实例对象及固定安全说明，不把上游正文作为错误信息。
 
@@ -104,15 +109,55 @@ PATCH 使用同样的可编辑字段，但没有 `pluginId`：
 
 ## 调度与统计
 
-### 角色与层级
+### 主力与兜底
 
-每个实例按生效角色分为 normal（主力）与 fallback（兜底），并带 1–9 的层级，层级越小越先请求。一次取流的整体顺序为：
+实例只分 normal（主力）与 fallback（兜底）两种角色，没有更细的层级。角色由管理员按分区指定，新实例默认是主力。一次取流的整体顺序为：
 
-1. 本平台 normal 逐层请求。同一层先按健康等级（健康、降级、半开）排序，再按 quality/speed 策略比较音质、评分与创建顺序；同时在途的取链＋验证数受 `sourceConcurrency` 限制。首波最多 2 个实例，优先健康源，按健康源历史 p50 的平均值安排下一波对冲（300–800 毫秒，无可用样本时 400 毫秒），失败立即补位；健康源尚在途时，降级/半开源在失败耗尽或对冲到期后才探索。本层在途请求全部结束且没有成功时才开始下一层；本层的超时、限流等未决也可进入下一层，本机 busy、缺解码器等致命错误立即结束。进入更高层时诊断记录 `tier_advance` 事件。
-2. 本平台 normal 全部失败后，在其他平台检索同一首歌，同样按层级逐层竞速。
-3. normal 全部**确认**失败后，fallback 按层级、再按创建顺序逐个实例走完整音质链，不竞速、不评分、不暂停。已进入隔离的 normal 算已确认失败，不再阻止兜底；隔离到期而半开试探被其他请求占用也按尚未恢复处理。短暂限流 backoff（最长 300 秒）、预算超时、取消、本机忙或插件 unavailable/busy 仍是未决；其他车道存在未决仍不得提前走兜底。预检查和实际占用调用的竞态拒绝使用同一规则，两种暂停仍记录 `source_paused`，指定实例测试的暂停诊断不变。
+1. 本平台主力阶梯式竞速。先按健康等级（健康、降级、半开）排序，再按 quality/speed 策略比较音质、评分与创建顺序；同时在途的取链＋验证数受 `sourceConcurrency` 限制。首波最多 2 个实例，优先健康源，按健康源历史 p50 的平均值安排下一波对冲（300–800 毫秒，无可用样本时 400 毫秒），失败立即补位；健康源尚在途时，降级/半开源在失败耗尽或对冲到期后才探索。
+2. 本平台主力都没有结果时，在其他平台检索同一首歌，由主力以同样方式竞速。
+3. 主力与换源都没有结果时，兜底按创建顺序逐个实例走完整音质链，不竞速、不评分、不暂停。换源搜到的同名曲目也交给兜底尝试。
 
-默认全部实例位于第 1 层且跟随清单角色；全部放在同一层会进行受并发上限约束的阶梯式竞速，每层只放一个实例即“严格按顺序请求”。fallback 实例提为 normal 后参与竞速和评分；normal 降为 fallback 后不再产生调度样本，原有评分保留，按 12 小时半衰期衰减、7 天有效期淘汰，再次提为 normal 时继续使用。
+只要存在可参与调度的兜底，第 3 步就一定执行：主力“没有这首歌”、超时、断网、限流或隔离暂停、换源搜索失败、插件返回 unavailable/busy，都会转入兜底。唯一例外是本机无法验证音频（缺少解码器，或解码排队已满），此时换哪个音源都一样，直接返回错误，不消耗兜底额度。
+
+存在兜底时，主力与换源合计最多使用 15 秒，到时中止并转入兜底，诊断记录 `normal_timeout` 事件；没有兜底时不设此上限，可用完整个 30 秒准备预算。主力只是暂时失败（超时、限流、繁忙等）时，兜底成功不写入 30 分钟的换源结论，下次播放仍先尝试主力；主力确定没有这首歌或已被隔离时照常写入。主力被暂停时仍记录 `source_paused`，指定实例测试的暂停诊断不变。
+
+兜底改为主力后参与竞速和评分；主力改为兜底后不再产生调度样本，原有评分保留，按 12 小时半衰期衰减、7 天有效期淘汰，再次改为主力时继续使用。
+
+从带层级的旧版本升级时，管理员明确指定过的角色保留；跟随插件清单的实例一律成为主力，需要兜底的请重新指定。旧版把“与清单相同的角色”也存成跟随清单，因此当时手动选为兜底的 `chksz` 实例同样会变成主力。
+
+### 调度预览
+
+`GET /sources/dispatch?platform=wy&quality=flac` 推演此刻播放该平台歌曲时各音源的先后。候选、暂停判断、首波数量与对冲延迟都与正式取链共用同一实现，只读，不发起取链。`platform` 必填；`quality` 省略时使用宿主默认音质。参数非法返回 400 `bad_request`；平台合法但没有可用音源时，三个列表均为空。
+
+```json
+{
+  "platform": "wy",
+  "quality": "flac",
+  "selection": "quality",
+  "concurrency": 3,
+  "hedgeMs": 400,
+  "normal": [
+    {
+      "instanceId": "src-不透明标识",
+      "name": "测试音源",
+      "startMs": 0,
+      "state": "healthy",
+      "until": null,
+      "successRate": 0.95,
+      "typicalMs": 420,
+      "samples": 20
+    }
+  ],
+  "paused": [],
+  "fallback": []
+}
+```
+
+- `normal` 按真实启动顺序排列。`startMs` 是前面的音源一直没有结果时的启动时间；为 null 表示并发已满，要等前面的失败才补位。前面的音源提前失败时，后面的会比 `startMs` 更早启动。
+- `paused` 是正在限流或隔离、本次会跳过的主力；`fallback` 按尝试顺序排列。两者的 `startMs` 均为 null。
+- `state` 为 `healthy`、`degraded`、`halfOpen`、`backoff`（限流）或 `quarantined`（隔离），后两种只出现在 `paused`。兜底不评分，固定为 `healthy`。
+- `until` 是暂停截止的 Unix 毫秒，没有或已过期为 null。`successRate`（0–1）、`typicalMs`（历史 p50）和 `samples` 取自该平台的评分样本，没有样本时前两者为 null；兜底没有这些数据。
+- 预览不针对具体曲目。曲目自身提供的音质更少时，正式取链的顺序可能不同。
 
 ### 评分
 
@@ -122,7 +167,7 @@ normal 按“实例 × 平台 × 动作”记录最近 32 个、7 天内的样�
 
 限流与隔离虽然共用对外 `retryUntil`，内部持久化单独记录隔离原因，新字段缺省值兼容旧格式；不能根据 `retryUntil` 或恢复后提升的历史隔离档位把短限流判成隔离。旧数据缺少原因时保守按未决暂停处理。配置指纹变更清理旧调度，重启恢复持久状态。正式播放会短暂等待匹配的在途预取（同曲目、音质、配置，约 1 秒上限），随后按自身交付条件验证其写入的直链缓存；失败或超时不影响正式播放结论，详见 [取流 API](stream.md)。
 
-详情 `schedule` 包含 `platform`、`action`、`score`、`samples`、`success`、`failed`、`consecutiveFailures`、`coolingUntil`、`retryUntil` 及 `p50Ms/p95Ms/p99Ms`。fallback 不评分、不竞速、不持久化调度，只在 normal 全部确认失败后顺序取链；调用仍计入统计。
+详情 `schedule` 包含 `platform`、`action`、`score`、`samples`、`success`、`failed`、`consecutiveFailures`、`coolingUntil`、`retryUntil` 及 `p50Ms/p95Ms/p99Ms`。fallback 不评分、不竞速、不持久化调度，只在主力与换源都没有结果后顺序取链；调用仍计入统计。
 
 统计响应包括：
 

@@ -194,7 +194,7 @@ async fn 音源_web_要求管理员并遵循_csrf_与脱敏补丁() {
 }
 
 #[tokio::test]
-async fn 音源_web_返回并修改调度角色与层级且拒绝非法值() {
+async fn 音源_web_默认主力并可修改角色且预览调度顺序() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::for_test(dir.path()).await;
     let (sources, _) = service(
@@ -211,62 +211,125 @@ async fn 音源_web_返回并修改调度角色与层级且拒绝非法值() {
     let state = state.with_sources_for_test(sources);
     let app = crate::router::router(state.clone());
     let cookie = login(&app, "admin", "test-admin-password").await;
-    let (status, _, created) = call(
-        &app,
-        Method::POST,
-        "/web/api/sources/instances",
-        Some(&cookie),
-        Some(json!({"pluginId":"backup"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        (&created["role"], &created["tier"]),
-        (&json!("fallback"), &json!(1))
-    );
+    let mut created = Vec::new();
+    for name in ["甲", "乙"] {
+        let (status, _, value) = call(
+            &app,
+            Method::POST,
+            "/web/api/sources/instances",
+            Some(&cookie),
+            Some(json!({"pluginId":"backup","name":name})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // 清单声明 fallback 也不会替管理员决定。
+        assert_eq!(value["role"], "normal");
+        assert!(value.get("tier").is_none());
+        created.push(value);
+    }
     let path = format!(
         "/web/api/sources/instances/{}",
-        created["id"].as_str().unwrap()
+        created[1]["id"].as_str().unwrap()
     );
     let (status, _, edited) = call(
         &app,
         Method::PATCH,
         &path,
         Some(&cookie),
-        Some(json!({"role":"normal","tier":3})),
+        Some(json!({"role":"fallback","tier":3})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["role"], "fallback");
+    assert_eq!(
+        edited["dispatch"],
+        json!({"default":{"enabled":true,"role":"fallback"},"tx":{"enabled":true,"role":"normal"}})
+    );
+    assert_eq!(edited["fingerprint"], created[1]["fingerprint"]);
+    let (status, _, error) = call(
+        &app,
+        Method::PATCH,
+        &path,
+        Some(&cookie),
+        Some(json!({"role":"primary"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "bad_request");
+    let (_, _, list) = call(&app, Method::GET, "/web/api/sources", Some(&cookie), None).await;
+    assert_eq!(list["items"][0]["source"]["role"], "fallback");
+    assert_eq!(list["items"][0]["instances"][1]["role"], "fallback");
+
+    let planned = |index: usize, start: serde_json::Value| {
+        json!({
+            "instanceId": created[index]["id"], "name": created[index]["name"], "startMs": start,
+            "state": "healthy", "until": null, "successRate": null, "typicalMs": null, "samples": 0
+        })
+    };
+    let (status, _, plan) = call(
+        &app,
+        Method::GET,
+        "/web/api/sources/dispatch?platform=wy&quality=flac",
+        Some(&cookie),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        (&edited["role"], &edited["tier"]),
-        (&json!("normal"), &json!(3))
+        plan,
+        json!({
+            "platform":"wy","quality":"flac","selection":"quality","concurrency":3,"hedgeMs":400,
+            "normal":[planned(0, json!(0))],"paused":[],"fallback":[planned(1, json!(null))]
+        })
     );
-    assert_eq!(edited["fingerprint"], created["fingerprint"]);
-    let (_, _, detail) = call(&app, Method::GET, &path, Some(&cookie), None).await;
+    // QQ 音乐分区独立：乙在那里仍是主力；省略音质时用宿主默认音质。
+    let (_, _, plan) = call(
+        &app,
+        Method::GET,
+        "/web/api/sources/dispatch?platform=tx",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(
-        (&detail["role"], &detail["tier"]),
-        (&json!("normal"), &json!(3))
+        plan["quality"],
+        json!(state.settings.snapshot().default_quality)
     );
-    let (_, _, list) = call(&app, Method::GET, "/web/api/sources", Some(&cookie), None).await;
-    assert_eq!(list["items"][0]["source"]["role"], "fallback");
-    assert_eq!(list["items"][0]["instances"][0]["role"], "normal");
-    assert_eq!(list["items"][0]["instances"][0]["tier"], 3);
-    for body in [
-        json!({"tier":0}),
-        json!({"tier":10}),
-        json!({"tier":"2"}),
-        json!({"tier":1.5}),
-        json!({"role":"primary"}),
-    ] {
-        let (status, _, error) = call(&app, Method::PATCH, &path, Some(&cookie), Some(body)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(plan["normal"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["fallback"], json!([]));
+    let (status, _, plan) = call(
+        &app,
+        Method::GET,
+        "/web/api/sources/dispatch?platform=kw",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for lane in ["normal", "paused", "fallback"] {
+        assert_eq!(plan[lane], json!([]));
+    }
+    for query in ["", "?platform=", "?platform=W-Y", "?platform=wy&quality=hq"] {
+        let (status, _, error) = call(
+            &app,
+            Method::GET,
+            &format!("/web/api/sources/dispatch{query}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(error["error"]["code"], "bad_request");
     }
-    let (_, _, detail) = call(&app, Method::GET, &path, Some(&cookie), None).await;
-    assert_eq!(
-        (&detail["role"], &detail["tier"]),
-        (&json!("normal"), &json!(3))
-    );
+    let (status, _, _) = call(
+        &app,
+        Method::GET,
+        "/web/api/sources/dispatch?platform=wy",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     state.playback.shutdown().await;
     state.sources.shutdown().await;
 }

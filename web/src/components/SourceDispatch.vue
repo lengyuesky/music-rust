@@ -1,533 +1,277 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { NAlert, NCard } from 'naive-ui'
-import { api } from '../api'
-import type { DispatchScope, RuntimeSettings, SettingsView, SourceInstance, SourcePlugin } from '../types'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import { NButton, NCard, NSpin } from 'naive-ui'
+import { api, asApiError, type ApiError } from '../api'
+import type { DispatchPlan, DispatchPlanItem, SourceDispatchSlot, SourceInstance, SourcePlugin, SourceRole } from '../types'
 import { useTask } from '../state/tasks'
-import { platformName } from '../utils/format'
+import { platformName, qualityOptions } from '../utils/format'
 import {
-  dispatchEntries,
-  dispatchExcluded,
-  dispatchLanes,
-  dispatchParticipates,
-  dispatchPatchBody,
-  dispatchPlatformCounts,
-  dispatchPlatforms,
-  dispatchPreview,
-  dispatchSameTarget,
-  dispatchSummary,
-  dispatchWithMove,
-  type DispatchEntry,
-  type DispatchLane,
-  type DispatchTarget,
-  type DispatchTierGroup,
+  dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchHint, dispatchBatchTitle, dispatchHighestQualities, dispatchOthers,
+  dispatchPatchBody, dispatchPlatforms, dispatchRoleSaved, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, pluginDetailPath, qualityName,
+  type DispatchAction, type DispatchOther, type DispatchPlugin, type DispatchTone,
 } from '../utils/plugins'
 import ErrorNotice from './ErrorNotice.vue'
-import SourceDispatchCard from './SourceDispatchCard.vue'
+import Glyph from './Glyph.vue'
+import SourceDispatchTag from './SourceDispatchTag.vue'
 
+const refreshInterval = 15000
+const visibleLimit = 8
 const props = defineProps<{ plugins: SourcePlugin[] }>()
 const emit = defineEmits<{ updated: [instance: SourceInstance] }>()
 const { run, busy, error, retrySeconds } = useTask()
-const scope = ref<DispatchScope>('default')
-const pending = ref<{ id: string; scope: DispatchScope; target: DispatchTarget } | null>(null)
-const platform = ref<string | null>(null)
-const onlyActive = ref(false)
-const keyword = ref('')
-const collapsed = reactive<Record<string, boolean>>({})
-const settings = ref<Pick<RuntimeSettings, 'sourceConcurrency' | 'sourceSelection'> | null>(null)
-const canvas = ref<HTMLElement | null>(null)
+
+const selected = ref<string | null>(null)
+// 每个平台各留一份上次结果，切回来先看到旧内容，再等新结果替换。
+const plans = ref(new Map<string, DispatchPlan>())
+const planError = ref<ApiError | null>(null)
+const loading = ref(false)
+const now = ref(Date.now())
+const openId = ref<string | null>(null)
+const savingId = ref<string | null>(null)
 const draggingId = ref<string | null>(null)
-const hovered = ref<string | null>(null)
+const hovered = ref<SourceRole | null>(null)
+const expanded = ref(new Set<string>())
+const board = ref<HTMLElement | null>(null)
+let revision = 0
+let request: AbortController | null = null
 
-const defaultEntries = computed(() => dispatchWithMove(dispatchEntries(props.plugins, 'default'), pending.value))
-const txEntries = computed(() => dispatchWithMove(dispatchEntries(props.plugins, 'tx'), pending.value))
-const defaultSummary = computed(() => dispatchSummary(defaultEntries.value))
-const txSummary = computed(() => dispatchSummary(txEntries.value))
-
-const entries = computed(() => scope.value === 'tx' ? txEntries.value : defaultEntries.value)
-const summary = computed(() => scope.value === 'tx' ? txSummary.value : defaultSummary.value)
-const activePlatform = computed(() => scope.value === 'tx' ? 'tx' : platform.value)
-const preview = computed(() => dispatchPreview(entries.value))
-const platforms = computed(() => scope.value === 'tx' ? [] : dispatchPlatforms(entries.value, 'default'))
-const platformCounts = computed(() => dispatchPlatformCounts(entries.value, scope.value))
-const lanes = computed(() => dispatchLanes(entries.value, activePlatform.value))
-const normalLane = computed(() => lanes.value[0]!)
-const fallbackLane = computed(() => lanes.value[1]!)
-const excludedEntries = computed(() => dispatchExcluded(entries.value))
+const platforms = computed(() => dispatchPlatforms(props.plugins))
+const platform = computed(() => selected.value && platforms.value.includes(selected.value) ? selected.value : platforms.value[0] ?? null)
+const scope = computed(() => dispatchScope(platform.value ?? ''))
+const scopeText = computed(() => dispatchScopeText(scope.value))
+const plan = computed(() => platform.value ? plans.value.get(platform.value) ?? null : null)
 const locked = computed(() => busy.value || retrySeconds.value > 0)
-const dragged = computed(() => entries.value.find(entry => entry.instance.id === draggingId.value))
-const hasFilterableDimmed = computed(() => Boolean(platform.value || summary.value.inactive > 0))
-const query = computed(() => keyword.value.trim().toLowerCase())
-const scopeName = computed(() => scope.value === 'tx' ? 'QQ 音乐' : '其他平台')
-const settingsRequest = new AbortController()
+const known = computed(() => new Map(props.plugins.flatMap(plugin => plugin.instances.map(instance => [instance.id, { plugin: plugin as DispatchPlugin, instance }] as const))))
+const others = computed(() => plan.value ? dispatchOthers(props.plugins, plan.value) : [])
+const strategy = computed(() => plan.value ? `${plan.value.selection === 'quality' ? '音质优先' : '速度优先'} · 最多同时请求 ${plan.value.concurrency} 个 · 按 ${qualityName(plan.value.quality)} 排序` : '')
 
-const scopeTabs = computed<{ id: DispatchScope; label: string; active: number; total: number }[]>(() => [
-  { id: 'default', label: '其他平台', active: defaultSummary.value.normal + defaultSummary.value.fallback, total: defaultSummary.value.total },
-  { id: 'tx', label: 'QQ 音乐', active: txSummary.value.normal + txSummary.value.fallback, total: txSummary.value.total },
-])
-
-watch(scope, () => {
-  platform.value = null
-  clearDrag()
+interface Detail { label: string; value: string; ratio?: number }
+interface Tag {
+  id: string; name: string; order?: number; tone: DispatchTone; status: string; note?: string
+  details: Detail[]; actions: DispatchAction[]; settingsPath: string | null
+}
+function commonDetails(id: string): Detail[] {
+  const entry = known.value.get(id)
+  if (!entry || !platform.value) return []
+  const qualities = dispatchHighestQualities(entry.instance, platform.value).map(quality => qualityOptions.find(option => option.value === quality)?.label ?? quality)
+  return [{ label: '插件', value: entry.plugin.name || entry.plugin.id }, ...(qualities.length ? [{ label: '最高音质', value: qualities.join(' / ') }] : [])]
+}
+function settingsPath(id: string): string | null {
+  const entry = known.value.get(id)
+  return entry ? pluginDetailPath({ id: entry.plugin.id, kind: 'source' }) : null
+}
+function planTag(item: DispatchPlanItem, role: SourceRole, order?: number): Tag {
+  const status = dispatchStatus(item, role, now.value)
+  const details: Detail[] = []
+  if (role === 'normal' && status.tone !== 'paused') details.push({ label: '顺序', value: dispatchBatchHint(item.startMs) })
+  if (role === 'fallback' && order) details.push({ label: '顺序', value: `主力拿不到时，第 ${order} 个尝试` })
+  if (item.successRate !== null && item.samples) details.push({ label: '成功率', value: `${Math.round(item.successRate * 100)}%（最近 ${item.samples} 次）`, ratio: item.successRate })
+  if (item.typicalMs) details.push({ label: '通常耗时', value: `${(item.typicalMs / 1000).toFixed(1)} 秒` })
+  return {
+    id: item.instanceId, name: item.name || '未命名音源', order, tone: status.tone, status: status.text, note: status.tone === 'paused' ? status.text : undefined,
+    details: [...details, ...commonDetails(item.instanceId)], actions: dispatchActions({ enabled: true, role }, scope.value), settingsPath: settingsPath(item.instanceId),
+  }
+}
+function otherTag(other: DispatchOther): Tag {
+  return {
+    id: other.instance.id, name: other.instance.name || '未命名音源', tone: 'off', status: other.reason, note: other.reason,
+    details: commonDetails(other.instance.id), actions: dispatchActions(dispatchSlot(other.instance, scope.value), scope.value), settingsPath: settingsPath(other.instance.id),
+  }
+}
+function clip<T>(key: string, items: readonly T[], limit = visibleLimit): { items: T[]; hidden: number } {
+  const count = dispatchVisible(items.length, limit, expanded.value.has(key))
+  return { items: items.slice(0, count), hidden: items.length - count }
+}
+const normal = computed(() => {
+  const { items, hidden } = clip('normal', plan.value?.normal ?? [])
+  return { batches: dispatchBatches(items).map(batch => ({ key: String(batch.startMs), waiting: batch.startMs === null, title: dispatchBatchTitle(batch.startMs), hint: dispatchBatchHint(batch.startMs), tags: batch.items.map(({ item, order }) => planTag(item, 'normal', order)) })), hidden }
 })
-watch(platforms, available => { if (platform.value && !available.includes(platform.value)) platform.value = null })
-watch(hasFilterableDimmed, canFilter => { if (!canFilter) onlyActive.value = false })
-
-onMounted(async () => {
-  try { settings.value = (await api<SettingsView>('/settings', { signal: settingsRequest.signal })).settings }
-  catch { /* 设置仅作说明，读取失败不能阻断编排。 */ }
+const paused = computed(() => { const { items, hidden } = clip('paused', plan.value?.paused ?? [], 4); return { tags: items.map(item => planTag(item, 'normal')), hidden } })
+const fallback = computed(() => { const { items, hidden } = clip('fallback', plan.value?.fallback ?? []); return { tags: items.map((item, index) => planTag(item, 'fallback', index + 1)), hidden } })
+const otherTags = computed(() => others.value.map(otherTag))
+const normalNotice = computed(() => {
+  if (!plan.value || plan.value.normal.length) return ''
+  if (plan.value.paused.length) return '主力都在暂停中，播放会直接去找其他平台的同一首歌。'
+  return '这个平台没有可用的主力音源，播放会直接去找其他平台的同一首歌。'
 })
-onUnmounted(() => settingsRequest.abort())
 
-function targetKey(target: DispatchTarget): string {
-  return target.enabled === false ? 'exclude' : `${target.role}:${target.tier}`
+async function loadPlan(): Promise<void> {
+  const id = platform.value
+  if (!id) return
+  // 只认最后一次请求，慢回来的旧结果和旧错误都丢弃。
+  const current = ++revision
+  request?.abort()
+  request = new AbortController()
+  loading.value = true
+  try {
+    const next = await api<DispatchPlan>(`/sources/dispatch?platform=${encodeURIComponent(id)}`, { signal: request.signal })
+    if (current !== revision) return
+    plans.value.set(id, next); planError.value = null; now.value = Date.now()
+  } catch (cause) {
+    if (current === revision) planError.value = asApiError(cause)
+  } finally {
+    if (current === revision) loading.value = false
+  }
+}
+/** 正在看详情、拖动或保存时不刷新，免得内容在手底下变化。 */
+function refreshQuietly(): void {
+  if (document.visibilityState !== 'visible' || busy.value || openId.value || draggingId.value) return
+  void loadPlan()
+}
+function choose(id: string): void {
+  if (platform.value === id) return
+  selected.value = id
+}
+function toggle(key: string): void { if (!expanded.value.delete(key)) expanded.value.add(key) }
+function setOpen(id: string, open: boolean): void { if (open) openId.value = id; else if (openId.value === id) openId.value = null }
+function tagProps(tag: Tag) {
+  return {
+    ...tag, scopeText: scopeText.value, open: openId.value === tag.id, locked: locked.value, saving: savingId.value === tag.id, dragging: draggingId.value === tag.id, movable: known.value.has(tag.id),
+    'onUpdate:open': (open: boolean) => setOpen(tag.id, open), onAct: (action: DispatchAction) => { void act(tag.id, action) }, onStartDrag: (event: DragEvent) => startDrag(event, tag.id), onEndDrag: clearDrag,
+  }
+}
+
+async function save(id: string, slot: SourceDispatchSlot, success: string): Promise<void> {
+  if (locked.value) return
+  const target = scope.value
+  openId.value = null
+  await run(async () => {
+    savingId.value = id
+    try {
+      emit('updated', await api<SourceInstance>(`/sources/instances/${encodeURIComponent(id)}`, { method: 'PATCH', body: dispatchPatchBody(target, slot) }))
+      // 同一套设置管着多个平台，其他平台的旧顺序也不能再用。
+      for (const key of [...plans.value.keys()]) if (key !== platform.value && dispatchScope(key) === target) plans.value.delete(key)
+      await loadPlan()
+    } finally { savingId.value = null }
+  }, success)
+}
+/** 从弹出框操作后标签会换位置，把焦点还给它；收起时交给展开按钮。 */
+async function act(id: string, action: DispatchAction): Promise<void> {
+  await save(id, action.slot, action.success)
+  await nextTick()
+  if (document.activeElement && document.activeElement !== document.body) return
+  const tags = Array.from(board.value?.querySelectorAll<HTMLElement>('[data-dispatch-id]') ?? [])
+  const target = tags.find(tag => tag.dataset.dispatchId === id) ?? board.value?.querySelector<HTMLElement>('.dispatch-others-toggle')
+  target?.focus()
+}
+
+function currentSlot(id: string): SourceDispatchSlot | null {
+  const entry = known.value.get(id)
+  return entry ? dispatchSlot(entry.instance, scope.value) : null
+}
+function startDrag(event: DragEvent, id: string): void {
+  if (locked.value || !event.dataTransfer || !currentSlot(id)) { event.preventDefault(); return }
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/plain', id)
+  openId.value = null; draggingId.value = id
 }
 function clearDrag(): void { draggingId.value = null; hovered.value = null }
-function isCollapsed(role: DispatchLane['role'], tier: number): boolean { return Boolean(collapsed[`${scope.value}:${role}:${tier}`]) }
-function toggleCollapsed(role: DispatchLane['role'], tier: number): void { const key = `${scope.value}:${role}:${tier}`; collapsed[key] = !collapsed[key] }
-
-interface VisibleCard { entry: DispatchEntry; order: number }
-function matchesQuery(entry: DispatchEntry): boolean {
-  const q = query.value
-  if (!q) return true
-  const hay = `${entry.instance.name} ${entry.plugin.name} ${entry.plugin.id}`.toLowerCase()
-  return hay.includes(q)
+function canDrop(role: SourceRole): boolean {
+  const slot = draggingId.value ? currentSlot(draggingId.value) : null
+  return Boolean(slot && !locked.value && !(slot.enabled && slot.role === role))
 }
-function visibleCards(group: DispatchTierGroup): VisibleCard[] {
-  const list: VisibleCard[] = []
-  group.entries.forEach((entry, index) => {
-    if (onlyActive.value && !dispatchParticipates(entry, activePlatform.value)) return
-    if (!matchesQuery(entry)) return
-    list.push({ entry, order: index + 1 })
-  })
-  return list
-}
-const visibleExcluded = computed(() => excludedEntries.value.filter(entry => !onlyActive.value && matchesQuery(entry)))
-
-async function focusCard(id: string): Promise<void> {
-  await nextTick()
-  Array.from(canvas.value?.querySelectorAll<HTMLElement>('[data-dispatch-id]') ?? []).find(card => card.dataset.dispatchId === id)?.focus()
-}
-function move(entry: DispatchEntry, target: DispatchTarget, keyboard = false): void {
-  const normalized: DispatchTarget = { role: target.role, tier: target.tier, enabled: target.enabled ?? true }
-  if (locked.value || dispatchSameTarget(entry, normalized)) return
-  clearDrag()
-  const activeScope = entry.scope
-  void run(async () => {
-    // 仅覆盖当前分区的展示位置；失败时移除覆盖即可回到服务端位置。
-    pending.value = { id: entry.instance.id, scope: activeScope, target: normalized }
-    if (keyboard) void focusCard(entry.instance.id)
-    try {
-      const saved = await api<SourceInstance>(`/sources/instances/${encodeURIComponent(entry.instance.id)}`, {
-        method: 'PATCH',
-        body: dispatchPatchBody(activeScope, normalized),
-      })
-      emit('updated', saved)
-      await nextTick()
-    } finally {
-      pending.value = null
-      if (keyboard) await focusCard(entry.instance.id)
-    }
-  }, normalized.enabled ? `${activeScope === 'tx' ? 'QQ 音乐' : '其他平台'}调度编排已保存` : `已设为在${activeScope === 'tx' ? 'QQ 音乐' : '其他平台'}中不参与`)
-}
-function startDrag(event: DragEvent, entry: DispatchEntry): void {
-  if (locked.value || !event.dataTransfer) { event.preventDefault(); return }
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', entry.instance.id)
-  draggingId.value = entry.instance.id
-}
-function canDrop(target: DispatchTarget): boolean {
-  return !locked.value && Boolean(dragged.value && !dispatchSameTarget(dragged.value, target))
-}
-function canDropExclude(): boolean {
-  return !locked.value && Boolean(dragged.value && dragged.value.scopeEnabled)
-}
-function dragOver(event: DragEvent, target: DispatchTarget): void {
-  if (!canDrop(target)) return
+function dragOver(event: DragEvent, role: SourceRole): void {
+  if (!canDrop(role)) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  hovered.value = targetKey(target)
-}
-function dragOverExclude(event: DragEvent): void {
-  if (!canDropExclude()) return
-  event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  hovered.value = 'exclude'
+  hovered.value = role
 }
 function dragLeave(event: DragEvent): void {
   if (event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
   hovered.value = null
 }
-function drop(event: DragEvent, target: DispatchTarget): void {
+function drop(event: DragEvent, role: SourceRole): void {
   event.preventDefault()
-  const entry = dragged.value
-  if (entry && canDrop(target)) move(entry, target)
+  const id = draggingId.value
+  const allowed = canDrop(role)
   clearDrag()
+  if (!id || !allowed) return
+  void save(id, { enabled: true, role }, dispatchRoleSaved(role, scope.value))
 }
-function dropExclude(event: DragEvent): void {
-  event.preventDefault()
-  const entry = dragged.value
-  if (entry && canDropExclude()) move(entry, { role: entry.role, tier: entry.tier, enabled: false })
-  clearDrag()
-}
-function dropClass(target: DispatchTarget): Record<string, boolean> { return { 'can-drop': canDrop(target), 'is-over': hovered.value === targetKey(target) && canDrop(target) } }
-function excludeDropClass(): Record<string, boolean> { return { 'can-drop': canDropExclude(), 'is-over': hovered.value === 'exclude' && canDropExclude() } }
-function tierHint(lane: DispatchLane, group: DispatchTierGroup): string {
-  if (!group.activeCount) return '暂无参与音源'
-  if (group.activeCount === 1) return '单个音源'
-  if (lane.role === 'fallback') return '按 #1 → #N（创建时间 / ID）依次尝试'
-  return settings.value ? `同层并发（最多 ${settings.value.sourceConcurrency} 个）` : '同层同时请求'
-}
-function collapsedPreview(group: DispatchTierGroup): string {
-  const names = group.entries.slice(0, 5).map(entry => entry.instance.name || '未命名实例')
-  return group.entries.length > 5 ? `${names.join('、')} 等 ${group.entries.length} 个音源` : names.join('、')
-}
+function dropClass(role: SourceRole): Record<string, boolean> { return { 'can-drop': canDrop(role), 'is-over': hovered.value === role && canDrop(role) } }
+
+watch(platform, () => { openId.value = null; planError.value = null; expanded.value.clear(); clearDrag(); void loadPlan() })
+// 外层重新读取实例列表后，顺序也可能变了；自己保存时已经重新读取，不重复。
+watch(() => props.plugins, () => { if (!busy.value) void loadPlan() })
+onMounted(() => { void loadPlan(); document.addEventListener('visibilitychange', refreshQuietly) })
+const refreshTimer = setInterval(refreshQuietly, refreshInterval)
+const clockTimer = setInterval(() => { if (plan.value?.paused.length) now.value = Date.now() }, 1000)
+onUnmounted(() => {
+  clearInterval(refreshTimer); clearInterval(clockTimer)
+  document.removeEventListener('visibilitychange', refreshQuietly)
+  revision++; request?.abort()
+})
 </script>
 
 <template>
   <section aria-labelledby="source-dispatch-title" class="source-dispatch-section">
     <div class="plugin-section-heading">
       <h2 id="source-dispatch-title">播放调度</h2>
-      <span class="muted tabular">{{ scopeName }}：{{ summary.total }} 个音源 · 主力 {{ summary.normal }} · 兜底 {{ summary.fallback }}<template v-if="summary.excluded"> · 本区不参与 {{ summary.excluded }}</template><template v-else-if="summary.inactive"> · 未参与 {{ summary.inactive }}</template></span>
+      <span v-if="strategy" class="muted">{{ strategy }} · <router-link to="/admin/settings">去设置调整</router-link></span>
     </div>
-    <n-card :bordered="false" class="dispatch-board" :class="{ 'is-dragging-any': draggingId !== null }">
-      <div class="dispatch-scope-bar">
-        <div class="dispatch-scope-tabs" role="tablist" aria-label="调度分区">
-          <button
-            v-for="tab in scopeTabs"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            class="dispatch-scope-tab"
-            :aria-selected="scope === tab.id"
-            :class="{ 'is-selected': scope === tab.id }"
-            @click="scope = tab.id"
-          >
-            <span>{{ tab.label }}</span>
-            <span class="dispatch-filter-count tabular">{{ tab.active }}/{{ tab.total }}</span>
+    <n-card :bordered="false" class="dispatch-board">
+      <p v-if="!platforms.length" class="dispatch-empty muted">还没有能取链的音源。先在上面的插件里添加并启用音源实例。</p>
+      <template v-else>
+        <div class="dispatch-platforms" role="group" aria-label="选择歌曲平台">
+          <button v-for="id in platforms" :key="id" type="button" :aria-pressed="platform === id" :class="{ 'is-selected': platform === id }" @click="choose(id)">
+            {{ platformName(id) }}<span class="tabular" :aria-label="`${dispatchAvailableCount(plugins, id)} 个可用`">{{ dispatchAvailableCount(plugins, id) }}</span>
           </button>
         </div>
-        <span class="dispatch-scope-note muted">
-          {{ scope === 'tx' ? '仅控制 QQ 音乐（含跨平台换源到 QQ 音乐）的取链编排，与其他平台互不干扰' : '控制网易云、酷我、酷狗、咪咕等除 QQ 音乐外所有平台的取链编排' }}
-        </span>
-      </div>
 
-      <div class="dispatch-board-heading">
-        <div class="dispatch-board-title">
-          <h3>{{ scopeName }} · 取链路径</h3>
-          <span v-if="settings" class="dispatch-strategy-chip">
-            {{ settings.sourceSelection === 'quality' ? '音质优先' : '速度优先' }} · 并发 ≤ {{ settings.sourceConcurrency }}
-            <router-link to="/admin/settings">调整</router-link>
-          </span>
-        </div>
-        <span class="dispatch-edit-hint">拖动卡片编排 · 或点「⋯」调整层级、角色与是否参与</span>
-      </div>
+        <error-notice :error="error" />
+        <p v-if="retrySeconds" class="dispatch-notice" role="status">请在 {{ retrySeconds }} 秒后再试。</p>
+        <p v-if="planError" class="dispatch-notice is-warning" role="status">
+          {{ plan ? '没能刷新顺序，下面是上次的结果' : '没能读取顺序' }}：{{ planError.message }}
+          <n-button text type="primary" size="small" :loading="loading" @click="loadPlan">重试</n-button>
+        </p>
 
-      <div v-if="platforms.length || hasFilterableDimmed || summary.total >= 8" class="dispatch-controls">
-        <div v-if="platforms.length" class="dispatch-filters" role="group" aria-label="按歌曲平台查看取链音源">
-          <button type="button" :aria-pressed="platform === null" :class="{ 'is-selected': platform === null }" @click="platform = null">
-            全部其他平台<span class="dispatch-filter-count tabular">{{ summary.normal + summary.fallback }}</span>
-          </button>
-          <button v-for="id in platforms" :key="id" type="button" :aria-pressed="platform === id" :class="{ 'is-selected': platform === id }" @click="platform = id">
-            {{ platformName(id) }}<span class="dispatch-filter-count tabular">{{ platformCounts[id] ?? 0 }}</span>
-          </button>
-        </div>
-        <div v-if="hasFilterableDimmed || summary.total >= 8" class="dispatch-tools">
-          <button v-if="hasFilterableDimmed" type="button" class="dispatch-toggle" :aria-pressed="onlyActive" :class="{ 'is-selected': onlyActive }" @click="onlyActive = !onlyActive">
-            仅看参与
-          </button>
-          <div v-if="summary.total >= 8" class="dispatch-search-wrap">
-            <input v-model="keyword" type="search" class="dispatch-search" placeholder="筛选音源…" aria-label="按名称筛选调度卡片" />
-            <button v-if="keyword" type="button" class="dispatch-search-clear" aria-label="清空筛选" @click="keyword = ''">×</button>
-          </div>
-        </div>
-      </div>
-
-      <p v-if="scope === 'default' && platform" class="dispatch-filter-note muted">
-        当前高亮支持{{ platformName(platform) }}取链的音源；其他平台音源仍可能在换源阶段使用。
-      </p>
-
-      <n-alert v-if="preview.warning" type="warning" class="dispatch-alert">{{ preview.warning }}</n-alert>
-      <error-notice :error="error" />
-      <p v-if="retrySeconds" class="security-note muted" role="status">请在 {{ retrySeconds }} 秒后重试编排。</p>
-      <p class="sr-only" role="status">当前分区：{{ scopeName }}。播放请求，先查链接缓存与换源结论缓存，命中直接播放。缓存未命中：{{ preview.text || '暂无可参与取链的音源' }}。各阶段全部失败才会无法播放。</p>
-
-      <div ref="canvas" class="dispatch-stages" @keydown.esc="clearDrag">
-        <!-- ① 播放请求 -->
-        <div class="dispatch-stage-row dispatch-stage-node is-active">
-          <span class="dispatch-stage-marker tabular" aria-hidden="true">1</span>
-          <div class="dispatch-node-pill">
-            <strong>{{ scope === 'tx' ? 'QQ 音乐播放请求' : '其他平台播放请求' }}</strong>
-            <span class="muted">先查链接缓存 / 换源结论缓存，命中直接播放；任一步取得可用链接即终止后续流程。</span>
-          </div>
-        </div>
-
-        <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': normalLane.activeCount > 0 }" aria-hidden="true"></span>
-          <span class="dispatch-connector-label">缓存未命中</span>
-        </div>
-
-        <!-- ② 主力泳道 -->
-        <section class="dispatch-stage-row dispatch-stage-lane is-normal" :class="{ 'is-active': normalLane.activeCount > 0 }" aria-label="主力泳道">
-          <span class="dispatch-stage-marker tabular" aria-hidden="true">2</span>
-          <div class="dispatch-stage-content">
-            <header class="dispatch-stage-heading">
-              <div class="dispatch-stage-heading-main">
-                <h3>主力 · 同层同时请求</h3>
-                <span class="dispatch-lane-count tabular">{{ normalLane.activeCount }} 个参与{{ activePlatform ? `${platformName(activePlatform)}取链` : '调度' }}</span>
-              </div>
-              <small class="muted">先匹配歌曲所在平台；同层按自适应评分阶梯对冲竞速，全部失败才进入下一层</small>
-            </header>
-
-            <div class="dispatch-lane-groups">
-              <template v-for="(group, index) in normalLane.groups" :key="group.tier">
-                <div
-                  class="dispatch-tier"
-                  :class="[dropClass({ role: 'normal', tier: group.tier, enabled: true }), { 'has-active': group.activeCount > 0, 'is-collapsed': isCollapsed('normal', group.tier) }]"
-                  @dragenter="dragOver($event, { role: 'normal', tier: group.tier, enabled: true })"
-                  @dragover="dragOver($event, { role: 'normal', tier: group.tier, enabled: true })"
-                  @dragleave="dragLeave"
-                  @drop="drop($event, { role: 'normal', tier: group.tier, enabled: true })"
-                >
-                  <div class="dispatch-tier-heading">
-                    <div class="dispatch-tier-title">
-                      <span class="dispatch-tier-badge tabular">第 {{ group.tier }} 层</span>
-                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 参与</span>
-                      <span class="dispatch-tier-hint muted">{{ tierHint(normalLane, group) }}</span>
-                    </div>
-                    <button
-                      v-if="group.entries.length > 10"
-                      type="button"
-                      class="dispatch-collapse-btn"
-                      :aria-expanded="!isCollapsed('normal', group.tier)"
-                      @click="toggleCollapsed('normal', group.tier)"
-                    >
-                      {{ isCollapsed('normal', group.tier) ? `展开 (${group.entries.length})` : '收起' }}
-                    </button>
+        <div v-if="plan" ref="board" class="dispatch-blocks" @keydown.esc="clearDrag">
+          <section class="dispatch-block is-normal" :class="dropClass('normal')" aria-labelledby="dispatch-normal-title" @dragenter="dragOver($event, 'normal')" @dragover="dragOver($event, 'normal')" @dragleave="dragLeave" @drop="drop($event, 'normal')">
+            <div class="dispatch-stage"><span class="dispatch-node"><glyph name="bolt" :size="17" /></span><h3 id="dispatch-normal-title">主力</h3></div>
+            <div class="dispatch-block-body">
+              <p v-if="normalNotice" class="dispatch-empty muted">{{ normalNotice }}</p>
+              <div v-if="normal.batches.length" class="dispatch-flow">
+                <div v-for="(batch, index) in normal.batches" :key="batch.key" class="dispatch-batch" :class="{ 'is-waiting': batch.waiting }" role="group" :aria-label="batch.title">
+                  <span class="dispatch-batch-title tabular" :title="batch.hint">{{ batch.title }}</span>
+                  <div class="dispatch-tags">
+                    <source-dispatch-tag v-for="tag in batch.tags" :key="tag.id" v-bind="tagProps(tag)" />
+                    <button v-if="index === normal.batches.length - 1 && (normal.hidden || expanded.has('normal'))" type="button" class="dispatch-more" :aria-expanded="expanded.has('normal')" :aria-label="normal.hidden ? `显示其余 ${normal.hidden} 个主力音源` : '收起主力音源'" @click="toggle('normal')">{{ normal.hidden ? `+${normal.hidden}` : '收起' }}</button>
                   </div>
-
-                  <p v-if="isCollapsed('normal', group.tier)" class="dispatch-collapsed-summary muted">{{ collapsedPreview(group) }}</p>
-                  <template v-else>
-                    <div v-if="visibleCards(group).length" class="dispatch-tier-cards">
-                      <source-dispatch-card
-                        v-for="item in visibleCards(group)"
-                        :key="item.entry.instance.id"
-                        :entry="item.entry"
-                        :entries="entries"
-                        :platform="activePlatform"
-                        :locked="locked"
-                        :saving="pending?.id === item.entry.instance.id && pending?.scope === scope"
-                        :dragging="draggingId === item.entry.instance.id"
-                        @move="move(item.entry, $event, true)"
-                        @start-drag="startDrag($event, item.entry)"
-                        @end-drag="clearDrag"
-                      />
-                    </div>
-                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个音源（仍可拖放卡片到此层）。</p>
-                  </template>
                 </div>
-
-                <div
-                  v-if="index < normalLane.groups.length - 1"
-                  class="dispatch-tier-connector"
-                  :class="{ 'is-active': group.activeCount > 0 && (normalLane.groups[index + 1]?.activeCount ?? 0) > 0 }"
-                  aria-hidden="true"
-                >
-                  <i></i><span>全部失败 · 进入第 {{ normalLane.groups[index + 1]?.tier }} 层</span><i></i>
+              </div>
+              <div v-if="paused.tags.length" class="dispatch-paused" role="group" aria-label="暂停中，先跳过">
+                <span class="dispatch-paused-title"><glyph name="pause" :size="12" />暂停中，先跳过</span>
+                <div class="dispatch-tags">
+                  <source-dispatch-tag v-for="tag in paused.tags" :key="tag.id" v-bind="tagProps(tag)" />
+                  <button v-if="paused.hidden || expanded.has('paused')" type="button" class="dispatch-more" :aria-expanded="expanded.has('paused')" :aria-label="paused.hidden ? `显示其余 ${paused.hidden} 个暂停中的音源` : '收起暂停中的音源'" @click="toggle('paused')">{{ paused.hidden ? `+${paused.hidden}` : '收起' }}</button>
                 </div>
-              </template>
-
-              <div
-                v-if="normalLane.nextTier !== null"
-                class="dispatch-new-tier"
-                :class="[dropClass({ role: 'normal', tier: normalLane.nextTier, enabled: true }), { 'is-empty': !normalLane.groups.length }]"
-                @dragenter="dragOver($event, { role: 'normal', tier: normalLane.nextTier, enabled: true })"
-                @dragover="dragOver($event, { role: 'normal', tier: normalLane.nextTier, enabled: true })"
-                @dragleave="dragLeave"
-                @drop="drop($event, { role: 'normal', tier: normalLane.nextTier, enabled: true })"
-              >
-                <span class="dispatch-new-tier-plus" aria-hidden="true">＋</span>
-                <strong>{{ normalLane.groups.length ? `新建第 ${normalLane.nextTier} 层` : '暂无主力音源' }}</strong>
-                <span class="muted">{{ normalLane.groups.length ? '拖放卡片到这里，作为下一顺位层' : '拖放卡片到这里放入第 1 层，或用卡片「⋯」切换角色' }}</span>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': normalLane.activeCount > 0 && summary.normal > 0 }" aria-hidden="true"></span>
-          <span class="dispatch-connector-label">本平台主力全部失败</span>
-        </div>
+          <p class="dispatch-between"><span class="dispatch-stage"><span class="dispatch-node"><glyph name="swap" :size="14" /></span></span><span class="muted">主力都没拿到时，先换其他平台的同一首歌再试</span></p>
 
-        <!-- ③ 其他平台换源 -->
-        <section class="dispatch-stage-row dispatch-stage-node dispatch-stage-cross" :class="{ 'is-active': summary.normal > 0 }" aria-label="其他平台换源">
-          <span class="dispatch-stage-marker tabular" aria-hidden="true">3</span>
-          <div class="dispatch-node-pill">
-            <strong>其他平台换源</strong>
-            <span class="muted">搜索其他平台同名歌曲，按目标平台所属分区的主力编排再试一轮；本平台近期持续失败时，换源会与本平台竞速。</span>
-            <span v-if="!summary.normal" class="dispatch-stage-state muted">暂无可用主力</span>
-          </div>
-        </section>
-
-        <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': summary.normal > 0 && fallbackLane.activeCount > 0 }" aria-hidden="true"></span>
-          <span class="dispatch-connector-label">主力与换源均失败</span>
-        </div>
-
-        <!-- ④ 兜底泳道 -->
-        <section class="dispatch-stage-row dispatch-stage-lane is-fallback" :class="{ 'is-active': fallbackLane.activeCount > 0 }" aria-label="兜底泳道">
-          <span class="dispatch-stage-marker tabular" aria-hidden="true">4</span>
-          <div class="dispatch-stage-content">
-            <header class="dispatch-stage-heading">
-              <div class="dispatch-stage-heading-main">
-                <h3>兜底 · 逐个依次尝试</h3>
-                <span class="dispatch-lane-count tabular">{{ fallbackLane.activeCount }} 个参与{{ activePlatform ? `${platformName(activePlatform)}取链` : '调度' }}</span>
-              </div>
-              <small class="muted">不竞速，每个实例按 #1 → #N 顺位试完整条音质链再轮到下一个</small>
-            </header>
-
-            <div class="dispatch-lane-groups">
-              <template v-for="(group, index) in fallbackLane.groups" :key="group.tier">
-                <div
-                  class="dispatch-tier is-fallback"
-                  :class="[dropClass({ role: 'fallback', tier: group.tier, enabled: true }), { 'has-active': group.activeCount > 0, 'is-collapsed': isCollapsed('fallback', group.tier) }]"
-                  @dragenter="dragOver($event, { role: 'fallback', tier: group.tier, enabled: true })"
-                  @dragover="dragOver($event, { role: 'fallback', tier: group.tier, enabled: true })"
-                  @dragleave="dragLeave"
-                  @drop="drop($event, { role: 'fallback', tier: group.tier, enabled: true })"
-                >
-                  <div class="dispatch-tier-heading">
-                    <div class="dispatch-tier-title">
-                      <span class="dispatch-tier-badge is-fallback tabular">第 {{ group.tier }} 层</span>
-                      <span class="dispatch-tier-stat tabular">{{ group.activeCount }} / {{ group.entries.length }} 参与</span>
-                      <span class="dispatch-tier-hint muted">{{ tierHint(fallbackLane, group) }}</span>
-                    </div>
-                    <button
-                      v-if="group.entries.length > 10"
-                      type="button"
-                      class="dispatch-collapse-btn"
-                      :aria-expanded="!isCollapsed('fallback', group.tier)"
-                      @click="toggleCollapsed('fallback', group.tier)"
-                    >
-                      {{ isCollapsed('fallback', group.tier) ? `展开 (${group.entries.length})` : '收起' }}
-                    </button>
-                  </div>
-
-                  <p v-if="isCollapsed('fallback', group.tier)" class="dispatch-collapsed-summary muted">{{ collapsedPreview(group) }}</p>
-                  <template v-else>
-                    <div v-if="visibleCards(group).length" class="dispatch-tier-cards">
-                      <source-dispatch-card
-                        v-for="item in visibleCards(group)"
-                        :key="item.entry.instance.id"
-                        :entry="item.entry"
-                        :entries="entries"
-                        :platform="activePlatform"
-                        :locked="locked"
-                        :saving="pending?.id === item.entry.instance.id && pending?.scope === scope"
-                        :dragging="draggingId === item.entry.instance.id"
-                        :order="item.order"
-                        @move="move(item.entry, $event, true)"
-                        @start-drag="startDrag($event, item.entry)"
-                        @end-drag="clearDrag"
-                      />
-                    </div>
-                    <p v-else class="dispatch-filtered-empty muted">当前筛选条件下隐藏了本层 {{ group.entries.length }} 个音源（仍可拖放卡片到此层）。</p>
-                  </template>
-                </div>
-
-                <div
-                  v-if="index < fallbackLane.groups.length - 1"
-                  class="dispatch-tier-connector is-fallback"
-                  :class="{ 'is-active': group.activeCount > 0 && (fallbackLane.groups[index + 1]?.activeCount ?? 0) > 0 }"
-                  aria-hidden="true"
-                >
-                  <i></i><span>全部失败 · 进入第 {{ fallbackLane.groups[index + 1]?.tier }} 层</span><i></i>
-                </div>
-              </template>
-
-              <div
-                v-if="fallbackLane.nextTier !== null"
-                class="dispatch-new-tier is-fallback"
-                :class="[dropClass({ role: 'fallback', tier: fallbackLane.nextTier, enabled: true }), { 'is-empty': !fallbackLane.groups.length }]"
-                @dragenter="dragOver($event, { role: 'fallback', tier: fallbackLane.nextTier, enabled: true })"
-                @dragover="dragOver($event, { role: 'fallback', tier: fallbackLane.nextTier, enabled: true })"
-                @dragleave="dragLeave"
-                @drop="drop($event, { role: 'fallback', tier: fallbackLane.nextTier, enabled: true })"
-              >
-                <span class="dispatch-new-tier-plus" aria-hidden="true">＋</span>
-                <strong>{{ fallbackLane.groups.length ? `新建第 ${fallbackLane.nextTier} 层` : '暂无兜底音源' }}</strong>
-                <span class="muted">{{ fallbackLane.groups.length ? '拖放卡片到这里，作为下一兜底层' : '拖放卡片到这里放入第 1 层，或用卡片「⋯」切换角色' }}</span>
+          <section class="dispatch-block is-fallback" :class="[dropClass('fallback'), { 'is-empty': !fallback.tags.length }]" aria-labelledby="dispatch-fallback-title" @dragenter="dragOver($event, 'fallback')" @dragover="dragOver($event, 'fallback')" @dragleave="dragLeave" @drop="drop($event, 'fallback')">
+            <div class="dispatch-stage"><span class="dispatch-node"><glyph name="shield" :size="17" /></span><h3 id="dispatch-fallback-title">兜底</h3></div>
+            <div class="dispatch-block-body">
+              <p v-if="!fallback.tags.length" class="dispatch-empty muted">还没有指定兜底音源。点一个主力音源选「设为兜底」，或把它拖到这里。</p>
+              <div v-else class="dispatch-tags is-sequence" role="group" aria-label="按顺序逐个尝试">
+                <source-dispatch-tag v-for="tag in fallback.tags" :key="tag.id" v-bind="tagProps(tag)" />
+                <button v-if="fallback.hidden || expanded.has('fallback')" type="button" class="dispatch-more" :aria-expanded="expanded.has('fallback')" :aria-label="fallback.hidden ? `显示其余 ${fallback.hidden} 个兜底音源` : '收起兜底音源'" @click="toggle('fallback')">{{ fallback.hidden ? `+${fallback.hidden}` : '收起' }}</button>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <div class="dispatch-stage-connector">
-          <span class="dispatch-connector-mark" :class="{ 'is-active': fallbackLane.activeCount > 0 }" aria-hidden="true"></span>
-          <span class="dispatch-connector-label">全部失败</span>
-        </div>
-
-        <!-- ⑤ 无法播放 -->
-        <div class="dispatch-stage-row dispatch-stage-node dispatch-stage-end">
-          <span class="dispatch-stage-marker tabular" aria-hidden="true">5</span>
-          <div class="dispatch-node-pill">
-            <strong>无法播放</strong>
-            <span class="muted">所有可用路径均失败。</span>
+          <div v-if="otherTags.length" class="dispatch-others">
+            <button type="button" class="dispatch-others-toggle" :aria-expanded="expanded.has('others')" @click="toggle('others')"><glyph name="chevronRight" :size="13" />{{ otherTags.length }} 个不参与<span aria-hidden="true">{{ expanded.has('others') ? '收起' : '展开' }}</span></button>
+            <div v-if="expanded.has('others')" class="dispatch-tags">
+              <source-dispatch-tag v-for="tag in otherTags" :key="tag.id" v-bind="tagProps(tag)" />
+            </div>
           </div>
         </div>
-      </div>
-
-      <!-- 单边排除区（独立于取链路径之外） -->
-      <section
-        class="dispatch-excluded-zone"
-        :class="[excludeDropClass(), { 'has-items': excludedEntries.length > 0 }]"
-        :aria-label="`${scopeName}不参与音源`"
-        @dragenter="dragOverExclude"
-        @dragover="dragOverExclude"
-        @dragleave="dragLeave"
-        @drop="dropExclude"
-      >
-        <div class="dispatch-excluded-heading">
-          <div class="dispatch-tier-title">
-            <span class="dispatch-tier-badge is-excluded tabular">{{ scopeName }}不参与</span>
-            <span class="dispatch-tier-stat tabular">{{ excludedEntries.length }} 个音源</span>
-            <span class="dispatch-tier-hint muted">仅在{{ scopeName }}中跳过，不影响{{ scope === 'tx' ? '其他平台' : 'QQ 音乐' }}；拖动卡片进来即可单边排除</span>
-          </div>
-        </div>
-        <div v-if="visibleExcluded.length" class="dispatch-tier-cards">
-          <source-dispatch-card
-            v-for="entry in visibleExcluded"
-            :key="entry.instance.id"
-            :entry="entry"
-            :entries="entries"
-            :platform="activePlatform"
-            :locked="locked"
-            :saving="pending?.id === entry.instance.id && pending?.scope === scope"
-            :dragging="draggingId === entry.instance.id"
-            @move="move(entry, $event, true)"
-            @start-drag="startDrag($event, entry)"
-            @end-drag="clearDrag"
-          />
-        </div>
-        <p v-else-if="excludedEntries.length" class="dispatch-filtered-empty muted">
-          当前筛选条件下隐藏了 {{ excludedEntries.length }} 个本分区不参与音源。
-        </p>
-        <p v-else class="dispatch-excluded-empty muted">
-          暂无单边排除的音源；拖放卡片到这里或点卡片「⋯」即可在{{ scopeName }}中停用。
-        </p>
-      </section>
-
-      <div class="dispatch-board-footer muted">
-        <div class="dispatch-legend">
-          <span><i class="dispatch-legend-line is-normal" aria-hidden="true"></i>主力</span>
-          <span><i class="dispatch-legend-line is-fallback" aria-hidden="true"></i>兜底</span>
-          <span><i class="dispatch-legend-line is-dashed" aria-hidden="true"></i>未参与 / 单边排除</span>
-        </div>
-        <span>{{ busy ? '正在保存编排…' : '修改即时保存 · 两份分区编排独立生效' }}</span>
-      </div>
-      <p v-if="settings?.sourceSelection === 'quality'" class="dispatch-strategy-note muted">
-        音质优先：同层先试更高音质音源，取得结果后会短暂等待更高音质；实际结果取决于歌曲与音源可用音质。
-      </p>
+        <n-spin v-else-if="loading" class="dispatch-loading" size="small" />
+      </template>
     </n-card>
   </section>
 </template>

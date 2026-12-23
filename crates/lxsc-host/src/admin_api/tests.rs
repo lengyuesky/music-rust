@@ -653,12 +653,12 @@ async fn 自发现综合诊断与管理读取完整且不泄露凭据() {
         .call(
             Method::PATCH,
             &format!("/api/admin/sources/instances/{}", instance.id),
-            Some(json!({"name":"运维修改","tier":2,"fields":{"label":"新标签"}})),
+            Some(json!({"name":"运维修改","role":"fallback","fields":{"label":"新标签"}})),
         )
         .await;
     assert_eq!(response.0, StatusCode::OK);
     assert_eq!(response.2["name"], "运维修改");
-    assert_eq!(response.2["tier"], 2);
+    assert_eq!(response.2["role"], "fallback");
     for body in [None, Some(json!({}))] {
         assert_eq!(
             f.call(
@@ -1191,7 +1191,7 @@ async fn 管理员api创建音源实例复用校验脱敏并审计() {
                 "pluginId": "normal",
                 "name": "运维新建音源",
                 "enabled": true,
-                "tier": 2,
+                "role": "fallback",
                 "fields": {
                     "apiKey": "create-secret-private",
                     "label": "https://meting.invalid/api?token=create-query-private"
@@ -1205,7 +1205,7 @@ async fn 管理员api创建音源实例复用校验脱敏并审计() {
     let id = response.2["id"].as_str().unwrap().to_owned();
     assert_eq!(response.2["pluginId"], "normal");
     assert_eq!(response.2["name"], "运维新建音源");
-    assert_eq!(response.2["tier"], 2);
+    assert_eq!(response.2["role"], "fallback");
     assert_eq!(response.2["fields"]["apiKey"], json!({"isSet": true}));
     assert_eq!(response.2["fields"]["label"], "https://meting.invalid/api");
     let body_text = response.2.to_string();
@@ -1228,7 +1228,7 @@ async fn 管理员api创建音源实例复用校验脱敏并审计() {
         .await;
     assert_eq!(detail.0, StatusCode::OK);
     assert_eq!(detail.2["name"], "运维新建音源");
-    assert_eq!(detail.2["tier"], 2);
+    assert_eq!(detail.2["role"], "fallback");
 
     error(
         &f.call(
@@ -1254,7 +1254,7 @@ async fn 管理员api创建音源实例复用校验脱敏并审计() {
         &f.call(
             Method::POST,
             "/api/admin/sources/instances",
-            Some(json!({"pluginId": "normal", "name": "越界层", "tier": 10})),
+            Some(json!({"pluginId": "normal", "name": "未知角色", "role": "primary"})),
         )
         .await,
         StatusCode::BAD_REQUEST,

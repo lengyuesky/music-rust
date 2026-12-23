@@ -12,6 +12,7 @@ const paths: Record<string, string> = {
   source: 'M4 17h3v-6h4v-7h3v12h3v-7h3',
   client: 'M3 4h18v12H3V4Zm5 16h8m-4-4v4M7 8h4m-4 4h7',
   chevronRight: 'm9 5 7 7-7 7',
+  bolt: 'M13 2 4 14h7l-1 8 9-12h-7l1-8Z', shield: 'M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z', swap: 'M7 4 3 8l4 4M3 8h14m0 4 4 4-4 4m4-4H7',
   settings: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm0-6 2 3 3-.2 1 3 2 2-1 3 .2 3-3 1-2 3-3-1-3 .2-1-3-3-2 1-3-.2-3 3-1L9 2Z',
   play: 'm8 4 12 8-12 8V4Z', pause: 'M7 4v16M17 4v16', prev: 'M5 4v16m14-16-11 8 11 8V4Z', next: 'M19 4v16M5 4l11 8-11 8V4Z',
   volume: 'm11 4-6 5H2v6h3l6 5V4Zm5 4a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14', mute: 'm11 4-6 5H2v6h3l6 5V4Zm5 5 6 6m0-6-6 6',

@@ -24,6 +24,7 @@ const MAIN_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_main.sql"),
     include_str!("../migrations/0002_source_dispatch.sql"),
     include_str!("../migrations/0003_source_dispatch_scopes.sql"),
+    include_str!("../migrations/0004_source_dispatch_roles.sql"),
 ];
 const CACHE_MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_cache.sql")];
 const READ_CONNECTIONS: usize = 2;
@@ -628,52 +629,31 @@ mod tests {
     }
 
     #[test]
-    fn 音源调度迁移让旧实例跟随插件角色并位于第一层() -> Result<()> {
+    fn 音源调度迁移让旧实例未指定角色并位于第一层() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
         migrate(&mut connection, &MAIN_MIGRATIONS[..1], true)?;
-        connection.execute(
-            "INSERT INTO plugins(id,kind,version,origin,installed_at,updated_at)
-             VALUES ('lx','source','1.0.0','local',0,0)",
-            [],
-        )?;
-        connection.execute(
-            "INSERT INTO source_instances(id,plugin_id,name,fingerprint,state,created_at,updated_at)
-             VALUES ('src-old','lx','旧实例','fp','ready',0,0)",
-            [],
-        )?;
-        migrate(&mut connection, MAIN_MIGRATIONS, true)?;
+        insert_source(&connection, "src-old", "")?;
+        migrate(&mut connection, &MAIN_MIGRATIONS[..2], true)?;
         let (role, tier): (Option<String>, i64) = connection.query_row(
             "SELECT role,tier FROM source_instances WHERE id='src-old'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         assert_eq!((role, tier), (None, 1));
-        for statement in [
-            "UPDATE source_instances SET tier=0",
-            "UPDATE source_instances SET tier=10",
-            "UPDATE source_instances SET role='primary'",
-        ] {
-            assert!(connection.execute(statement, []).is_err(), "{statement}");
-        }
-        connection.execute("UPDATE source_instances SET role='fallback',tier=9", [])?;
+        assert!(
+            connection
+                .execute("UPDATE source_instances SET role='primary'", [])
+                .is_err()
+        );
         Ok(())
     }
 
     #[test]
-    fn 音源分区调度迁移继承原角色层级并约束单边开关() -> Result<()> {
+    fn 音源分区调度迁移继承原角色并约束单边开关() -> Result<()> {
         let mut connection = Connection::open_in_memory()?;
         migrate(&mut connection, &MAIN_MIGRATIONS[..2], true)?;
-        connection.execute(
-            "INSERT INTO plugins(id,kind,version,origin,installed_at,updated_at)
-             VALUES ('lx','source','1.0.0','local',0,0)",
-            [],
-        )?;
-        connection.execute(
-            "INSERT INTO source_instances(id,plugin_id,name,fingerprint,state,role,tier,created_at,updated_at)
-             VALUES ('src-v2','lx','旧实例','fp','ready','fallback',4,0,0)",
-            [],
-        )?;
-        migrate(&mut connection, MAIN_MIGRATIONS, true)?;
+        insert_source(&connection, "src-v2", "role='fallback',tier=4")?;
+        migrate(&mut connection, &MAIN_MIGRATIONS[..3], true)?;
         let row: (bool, bool, Option<String>, i64) = connection.query_row(
             "SELECT dispatch_enabled,tx_enabled,tx_role,tx_tier FROM source_instances WHERE id='src-v2'",
             [],
@@ -681,18 +661,93 @@ mod tests {
         )?;
         assert_eq!(row, (true, true, Some("fallback".into()), 4));
         for statement in [
-            "UPDATE source_instances SET tx_tier=0",
-            "UPDATE source_instances SET tx_tier=10",
             "UPDATE source_instances SET tx_role='primary'",
             "UPDATE source_instances SET dispatch_enabled=2",
             "UPDATE source_instances SET tx_enabled=-1",
         ] {
             assert!(connection.execute(statement, []).is_err(), "{statement}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn 音源角色迁移保留管理员指定并把未指定者定为主力且移除层级() -> Result<()> {
+        let mut connection = Connection::open_in_memory()?;
+        migrate(&mut connection, &MAIN_MIGRATIONS[..3], true)?;
+        for (id, assignment) in [
+            ("src-unset", "tier=3,tx_tier=5"),
+            ("src-fallback", "role='fallback',tx_role='fallback'"),
+            (
+                "src-split",
+                "role='normal',tx_role='fallback',dispatch_enabled=0,tx_enabled=0",
+            ),
+        ] {
+            insert_source(&connection, id, assignment)?;
+        }
+        migrate(&mut connection, MAIN_MIGRATIONS, true)?;
+        let mut statement = connection.prepare(
+            "SELECT id,role,tx_role,dispatch_enabled,tx_enabled FROM source_instances ORDER BY id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, String, String, bool, bool)>>>()?;
+        let row = |id: &str, role: &str, tx: &str, enabled| {
+            (id.into(), role.into(), tx.into(), enabled, enabled)
+        };
+        assert_eq!(
+            rows,
+            [
+                row("src-fallback", "fallback", "fallback", true),
+                row("src-split", "normal", "fallback", false),
+                row("src-unset", "normal", "normal", true),
+            ]
+        );
+        for column in ["tier", "tx_tier"] {
+            assert!(
+                connection
+                    .prepare(&format!("SELECT {column} FROM source_instances"))
+                    .is_err()
+            );
+        }
+        // 角色约束在移除层级列后仍然有效。
+        for column in ["role", "tx_role"] {
+            assert!(
+                connection
+                    .execute(
+                        &format!("UPDATE source_instances SET {column}='primary'"),
+                        []
+                    )
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    fn insert_source(connection: &Connection, id: &str, assignment: &str) -> Result<()> {
         connection.execute(
-            "UPDATE source_instances SET dispatch_enabled=0,tx_enabled=1,tx_role='normal',tx_tier=2",
+            "INSERT OR IGNORE INTO plugins(id,kind,version,origin,installed_at,updated_at)
+             VALUES ('lx','source','1.0.0','local',0,0)",
             [],
         )?;
+        connection.execute(
+            "INSERT INTO source_instances(id,plugin_id,name,fingerprint,state,created_at,updated_at)
+             VALUES (?1,'lx','旧实例','fp','ready',0,0)",
+            [id],
+        )?;
+        if !assignment.is_empty() {
+            connection.execute(
+                &format!("UPDATE source_instances SET {assignment} WHERE id=?1"),
+                [id],
+            )?;
+        }
         Ok(())
     }
 

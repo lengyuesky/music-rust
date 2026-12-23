@@ -354,7 +354,6 @@ pub(crate) fn create(plugin: &str, payload: Option<&[u8]>, key: Option<&str>) ->
         url: None,
         auto_update: false,
         role: None,
-        tier: None,
         dispatch: None,
     }
 }
@@ -1160,7 +1159,10 @@ async fn 空调度清理持久行且重启不恢复空行() {
 
     // fallback 内容指纹变化会重置调度，但没有任何调度状态时不得写入空行。
     let fallback = sources
-        .create(create("fallback", Some(b"v1"), None))
+        .create(CreateInstance {
+            role: Some(SourceRole::Fallback),
+            ..create("fallback", Some(b"v1"), None)
+        })
         .await
         .unwrap();
     sources
@@ -2172,7 +2174,7 @@ fn 纯密钥匹配不包含空默认值且支持_百分号与表单编码() {
 }
 
 #[tokio::test]
-async fn 调度角色与层级只改设置不重装不变指纹且保留评分() {
+async fn 调度角色只由管理员指定且修改时不重装不变指纹并保留评分() {
     let dir = tempfile::tempdir().unwrap();
     let state = crate::AppState::for_test(dir.path()).await;
     let (sources, mock) = service(
@@ -2199,9 +2201,19 @@ async fn 调度角色与层级只改设置不重装不变指纹且保留评分()
         .create(create("normal", Some(b"b"), None))
         .await
         .unwrap();
+    // 清单声明 fallback 的插件，新实例仍然是主力。
     let backup = sources.create(create("backup", None, None)).await.unwrap();
-    assert_eq!((first.role, first.tier), (SourceRole::Normal, 1));
-    assert_eq!((backup.role, backup.tier), (SourceRole::Fallback, 1));
+    for view in [&first, &second, &backup] {
+        assert_eq!(view.role, SourceRole::Normal);
+        assert_eq!(view.dispatch.default.role, SourceRole::Normal);
+        assert_eq!(view.dispatch.tx.role, SourceRole::Normal);
+    }
+    assert!(!sources.has_fallback());
+    assert!(ids(&sources, SourceRole::Fallback).is_empty());
+    assert_eq!(
+        ids(&sources, SourceRole::Normal),
+        [first.id.as_str(), &second.id, &backup.id]
+    );
     let candidate = sources
         .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
         .into_iter()
@@ -2211,138 +2223,96 @@ async fn 调度角色与层级只改设置不重装不变指纹且保留评分()
     sources.flush_schedules().await;
     assert_eq!(state.db.source_schedules().await.unwrap().len(), 1);
 
-    // 只改层级：不重装、不改内容指纹，评分及其持久化保留，但播放缓存身份变化。
+    // 改为兜底：不重装、不改内容指纹，评分及其持久化保留，但播放缓存身份变化。
     let loads = mock.state.lock().unwrap().loads.len();
     let key = sources.cache_key();
-    let moved = sources
-        .update(&first.id, patch(json!({"tier":2})))
+    let demoted = sources
+        .update(&first.id, patch(json!({"role":"fallback"})))
         .await
         .unwrap();
-    assert_eq!(moved.tier, 2);
-    assert_eq!(moved.fingerprint, first.fingerprint);
-    assert!(moved.updated_at > first.updated_at);
+    assert_eq!(demoted.role, SourceRole::Fallback);
+    assert_eq!(demoted.fingerprint, first.fingerprint);
+    assert!(demoted.updated_at > first.updated_at);
     assert_eq!(mock.state.lock().unwrap().loads.len(), loads);
     assert_ne!(sources.cache_key(), key);
     assert!(!sources.schedule(&first.id).unwrap().is_empty());
     sources.flush_schedules().await;
     assert_eq!(state.db.source_schedules().await.unwrap().len(), 1);
-    let stored = state.db.source_instance(&first.id).await.unwrap().unwrap();
-    assert_eq!((stored.role, stored.tier), (None, 2));
-    assert_eq!(
-        ids(&sources, SourceRole::Normal),
-        vec![second.id.clone(), first.id.clone()]
-    );
-
-    // 兜底提为主力后与普通音源同层排序并开始评分；选回清单角色即恢复跟随。
-    let promoted = sources
-        .update(&backup.id, patch(json!({"role":"normal","tier":1})))
-        .await
-        .unwrap();
-    assert_eq!((promoted.role, promoted.tier), (SourceRole::Normal, 1));
     assert_eq!(
         state
             .db
-            .source_instance(&backup.id)
+            .source_instance(&first.id)
             .await
             .unwrap()
             .unwrap()
             .role,
-        Some(SourceRole::Normal)
+        SourceRole::Fallback
     );
-    assert!(ids(&sources, SourceRole::Fallback).is_empty());
-    // 同层内的先后取决于评分与创建时间，这里只断言层级分组。
-    let mut normal = ids(&sources, SourceRole::Normal);
-    assert_eq!(normal.pop(), Some(first.id.clone()));
-    normal.sort();
-    let mut expected = vec![second.id.clone(), backup.id.clone()];
-    expected.sort();
-    assert_eq!(normal, expected);
+    assert!(sources.has_fallback());
+    assert_eq!(ids(&sources, SourceRole::Fallback), [first.id.as_str()]);
+    assert_eq!(
+        ids(&sources, SourceRole::Normal),
+        [second.id.as_str(), &backup.id]
+    );
+
+    // 兜底按创建顺序；停用后不再算作可用兜底。
+    sources
+        .update(&backup.id, patch(json!({"role":"fallback"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&sources, SourceRole::Fallback),
+        [first.id.as_str(), &backup.id]
+    );
+    for id in [&first.id, &backup.id] {
+        sources
+            .update(id, patch(json!({"enabled":false})))
+            .await
+            .unwrap();
+    }
+    assert!(!sources.has_fallback());
+    for id in [&first.id, &backup.id] {
+        sources
+            .update(id, patch(json!({"enabled":true})))
+            .await
+            .unwrap();
+    }
+
+    // 提回主力后参与排序并重新开始评分。
+    let promoted = sources
+        .update(&backup.id, patch(json!({"role":"normal"})))
+        .await
+        .unwrap();
+    assert_eq!(promoted.role, SourceRole::Normal);
     let candidate = sources
         .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
         .into_iter()
         .find(|candidate| candidate.id == backup.id)
         .unwrap();
-    assert_eq!(candidate.role, SourceRole::Normal);
     sources.report_media(&candidate, "wy", true, 10);
     assert!(!sources.schedule(&backup.id).unwrap().is_empty());
-    let restored = sources
-        .update(&backup.id, patch(json!({"role":"fallback"})))
-        .await
-        .unwrap();
-    assert_eq!(restored.role, SourceRole::Fallback);
-    assert_eq!(sources.record(&backup.id).unwrap().role, None);
 
-    // 普通音源降为兜底：不评分、不暂停，兜底候选按层级再按创建顺序。
-    let demoted = sources
-        .update(&second.id, patch(json!({"role":"fallback","tier":3})))
-        .await
-        .unwrap();
-    assert_eq!((demoted.role, demoted.tier), (SourceRole::Fallback, 3));
-    assert_eq!(
-        sources.record(&second.id).unwrap().role,
-        Some(SourceRole::Fallback)
-    );
-    assert_eq!(ids(&sources, SourceRole::Normal), vec![first.id.clone()]);
-    assert_eq!(
-        ids(&sources, SourceRole::Fallback),
-        vec![backup.id.clone(), second.id.clone()]
-    );
-    sources
-        .update(&backup.id, patch(json!({"tier":4})))
-        .await
-        .unwrap();
-    assert_eq!(
-        ids(&sources, SourceRole::Fallback),
-        vec![second.id.clone(), backup.id.clone()]
-    );
-
-    // 非法层级拒绝且不改原值；非法角色和非整数层级在 JSON 解析阶段拒绝。
-    for tier in [0, 10, -1, 300] {
-        let error = sources
-            .update(&first.id, patch(json!({"tier":tier})))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0.code, ErrorCode::BadRequest);
-    }
-    assert_eq!(sources.record(&first.id).unwrap().tier, 2);
+    // 非法角色在 JSON 解析阶段拒绝；旧客户端仍会提交的层级只被忽略，不影响同时提交的角色。
     assert!(serde_json::from_value::<InstancePatch>(json!({"role":"primary"})).is_err());
-    assert!(serde_json::from_value::<InstancePatch>(json!({"tier":1.5})).is_err());
     assert!(
         serde_json::from_value::<CreateInstance>(json!({"pluginId":"normal","role":"x"})).is_err()
     );
-
-    // 新建可直接携带调度设置；与清单一致的角色存为跟随。
     let created = sources
         .create(
             serde_json::from_value(json!({
-                "pluginId":"normal","payloadB64":STANDARD.encode(b"c"),"role":"fallback","tier":4
+                "pluginId":"normal","payloadB64":STANDARD.encode(b"c"),"role":"fallback","tier":40
             }))
             .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!((created.role, created.tier), (SourceRole::Fallback, 4));
-    let same = sources
-        .create(serde_json::from_value(json!({"pluginId":"backup","role":"fallback"})).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(same.role, SourceRole::Fallback);
-    assert_eq!(sources.record(&same.id).unwrap().role, None);
-    assert_eq!(
-        sources
-            .create(
-                serde_json::from_value(json!({
-                    "pluginId":"normal","payloadB64":STANDARD.encode(b"d"),"tier":10
-                }))
-                .unwrap(),
-            )
-            .await
-            .err()
+    assert_eq!(created.role, SourceRole::Fallback);
+    assert_eq!(created.dispatch.tx.role, SourceRole::Fallback);
+    assert!(
+        serde_json::to_value(&created)
             .unwrap()
-            .0
-            .code,
-        ErrorCode::BadRequest
+            .get("tier")
+            .is_none()
     );
 
     // 尚未装载的实例只改调度设置也不触发装载（否则这里会因坏主体返回装载失败）。
@@ -2360,8 +2330,8 @@ async fn 调度角色与层级只改设置不重装不变指纹且保留评分()
         .await
         .unwrap();
     assert_eq!(
-        (view.state.as_str(), view.tier, view.role),
-        ("waiting_plugin", 5, SourceRole::Fallback)
+        (view.state.as_str(), view.role),
+        ("waiting_plugin", SourceRole::Fallback)
     );
     assert_eq!(view.fingerprint, waiting.fingerprint);
     assert_eq!(mock.state.lock().unwrap().loads.len(), loads);
@@ -2560,18 +2530,16 @@ async fn qq音乐与其他平台调度独立生效且支持单边排除与免重
         .await
         .unwrap();
     assert!(first.dispatch.default.enabled && first.dispatch.tx.enabled);
-    assert_eq!(first.dispatch.default.tier, 1);
-    assert_eq!(first.dispatch.tx.tier, 1);
 
     let loads_before = mock.state.lock().unwrap().loads.len();
     let key_before = sources.cache_key();
     let fp_before = first.fingerprint.clone();
 
-    // 在 QQ 音乐单独把 first 放第 2 层、改为兜底，其他平台完全不变。
+    // 在 QQ 音乐单独把 first 改为兜底，其他平台完全不变。
     let updated = sources
         .update(
             &first.id,
-            patch(json!({"dispatch":{"tx":{"role":"fallback","tier":2}}})),
+            patch(json!({"dispatch":{"tx":{"role":"fallback"}}})),
         )
         .await
         .unwrap();
@@ -2579,9 +2547,7 @@ async fn qq音乐与其他平台调度独立生效且支持单边排除与免重
     assert_eq!(updated.fingerprint, fp_before);
     assert_ne!(sources.cache_key(), key_before);
     assert_eq!(updated.dispatch.default.role, SourceRole::Normal);
-    assert_eq!(updated.dispatch.default.tier, 1);
     assert_eq!(updated.dispatch.tx.role, SourceRole::Fallback);
-    assert_eq!(updated.dispatch.tx.tier, 2);
 
     let wy_normal: Vec<_> = sources
         .candidates("wy", SourceAction::MusicUrl, SourceRole::Normal)
@@ -2596,11 +2562,11 @@ async fn qq音乐与其他平台调度独立生效且支持单边排除与免重
     let tx_fallback: Vec<_> = sources
         .candidates("tx", SourceAction::MusicUrl, SourceRole::Fallback)
         .into_iter()
-        .map(|c| (c.id, c.tier))
+        .map(|c| c.id)
         .collect();
     assert_eq!(wy_normal, vec![first.id.clone(), second.id.clone()]);
     assert_eq!(tx_normal, vec![second.id.clone()]);
-    assert_eq!(tx_fallback, vec![(first.id.clone(), 2)]);
+    assert_eq!(tx_fallback, vec![first.id.clone()]);
 
     // 在 QQ 音乐单边排除 second，仅影响 tx，不影响 wy。
     let excluded_tx = sources
@@ -2645,15 +2611,6 @@ async fn qq音乐与其他平台调度独立生效且支持单边排除与免重
         1
     );
 
-    // 非法 tx 层级被拒绝且不破坏已有数据。
-    let err = sources
-        .update(&first.id, patch(json!({"dispatch":{"tx":{"tier":10}}})))
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(err.0.code, ErrorCode::BadRequest);
-    assert_eq!(sources.record(&first.id).unwrap().tx_tier, 2);
-
     // 新建时支持传入分区 dispatch。
     let third = sources
         .create(
@@ -2661,18 +2618,17 @@ async fn qq音乐与其他平台调度独立生效且支持单边排除与免重
                 "pluginId": "multi",
                 "payloadB64": STANDARD.encode(b"c"),
                 "dispatch": {
-                    "default": {"enabled": true, "role": "normal", "tier": 3},
-                    "tx": {"enabled": false, "role": "fallback", "tier": 5}
+                    "default": {"enabled": true, "role": "normal"},
+                    "tx": {"enabled": false, "role": "fallback"}
                 }
             }))
             .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(third.dispatch.default.tier, 3);
+    assert_eq!(third.dispatch.default.role, SourceRole::Normal);
     assert!(!third.dispatch.tx.enabled);
     assert_eq!(third.dispatch.tx.role, SourceRole::Fallback);
-    assert_eq!(third.dispatch.tx.tier, 5);
 
     sources.shutdown().await;
 }

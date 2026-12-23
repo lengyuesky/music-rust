@@ -35,8 +35,18 @@ pub(super) struct Failure {
     pub(super) timed_out: bool,
     pub(super) busy: bool,
     pub(super) decoder_unavailable: bool,
+    /// 本机缺解码器或解码排队已满：换哪个音源都无法验证，不能靠兜底解决。
+    pub(super) local: bool,
 }
 impl Failure {
+    fn timed_out() -> Self {
+        Self {
+            had_candidate: true,
+            inconclusive: true,
+            timed_out: true,
+            ..Default::default()
+        }
+    }
     pub(super) fn paused(pause: SchedulePause) -> Self {
         Self {
             had_candidate: true,
@@ -50,6 +60,7 @@ impl Failure {
         self.timed_out |= other.timed_out;
         self.busy |= other.busy;
         self.decoder_unavailable |= other.decoder_unavailable;
+        self.local |= other.local;
     }
     fn error(&self) -> PlaybackError {
         if self.decoder_unavailable {
@@ -75,6 +86,34 @@ pub(super) struct Miss {
 }
 pub(super) type Attempt = Result<Selected, Miss>;
 pub(super) type Raced = Result<Selected, Failure>;
+
+/// 首波以及每次对冲最多新增的实例数；竞速与调度预览共用。
+pub(super) fn launch_batch(concurrency: usize) -> usize {
+    concurrency.min(2)
+}
+/// 按健康源历史 p50 的平均值决定多久没有结果就启动下一批。
+pub(super) fn hedge_delay<'a>(lanes: impl IntoIterator<Item = &'a Lane>) -> Duration {
+    let delays: Vec<_> = lanes
+        .into_iter()
+        .filter(|lane| lane.candidate.health == HealthTier::Healthy)
+        .map(|lane| lane.candidate.hedge_delay.as_millis() as u64)
+        .collect();
+    Duration::from_millis(if delays.is_empty() {
+        400
+    } else {
+        (delays.iter().sum::<u64>() / delays.len() as u64).clamp(300, 800)
+    })
+}
+/// 健康源在途时不让降级/半开源抢占首波；失败耗尽或对冲到期（explore）才探索。
+pub(super) fn holds_back(next: HealthTier, healthy_active: bool, explore: bool) -> bool {
+    !explore && healthy_active && next != HealthTier::Healthy
+}
+async fn within<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -> Option<T> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
+        None => Some(future.await),
+    }
+}
 
 /// 特殊同档只尝试请求本身，然后降到标准音质，不把 Atmos 降成 Master。
 pub(super) fn quality_chain(
@@ -145,11 +184,19 @@ impl Playback {
                 secure: false,
                 head: false,
                 prefetch: false,
+                normal_limit: super::NORMAL_LIMIT,
                 gate: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             };
             let lanes: VecDeque<_> = [SourceRole::Normal, SourceRole::Fallback]
                 .into_iter()
-                .flat_map(|role| self.lanes(std::slice::from_ref(&track), quality, &options, role))
+                .flat_map(|role| {
+                    self.lanes(
+                        std::slice::from_ref(&track),
+                        quality,
+                        options.selection,
+                        role,
+                    )
+                })
                 .filter(|lane| lane.candidate.id == id)
                 .collect();
             if lanes.is_empty() {
@@ -219,6 +266,13 @@ impl Playback {
     ) -> Result<Selected, PlaybackError> {
         let key = options.condition_key(&track);
         let now = now_ms();
+        let started = Instant::now();
+        // 有兜底可用时给主力与换源设上限，不能让它们耗尽整个准备预算。
+        let normal_deadline = self
+            .0
+            .sources
+            .has_fallback()
+            .then(|| started + options.normal_limit);
         if self
             .0
             .caches
@@ -270,18 +324,20 @@ impl Playback {
                 )
                 .await
             } else {
-                self.race(
+                let race = self.race(
                     self.lanes(
                         std::slice::from_ref(&conclusion.track),
                         quality,
-                        &options,
+                        options.selection,
                         SourceRole::Normal,
                     ),
                     &options,
                     &key,
                     &events,
-                )
-                .await
+                );
+                within(normal_deadline, race)
+                    .await
+                    .unwrap_or_else(|| Err(Failure::timed_out()))
             };
             if let Ok(selected) = result {
                 return Ok(selected);
@@ -294,113 +350,42 @@ impl Playback {
         {
             return Ok(selected);
         }
-        let home_failed = self
-            .0
-            .caches
-            .lock()
-            .unwrap()
-            .exhausted(&key, quality.rank(), now);
-        let hedge = self
-            .0
-            .caches
-            .lock()
-            .unwrap()
-            .home_failing(&options.platform_key(&track.platform), now)
-            && !home_failed;
-        let mut tracks = vec![track.clone()];
-        let mut failure = Failure::default();
-        if hedge {
-            events.event(
-                "cross_hedge",
-                None,
-                Some(&track.platform),
-                Some(quality),
-                false,
-                None,
-                Duration::ZERO,
-            );
-            let home = self.race(
-                self.lanes(
-                    std::slice::from_ref(&track),
-                    quality,
-                    &options,
-                    SourceRole::Normal,
-                ),
-                &options,
-                &key,
-                &events,
-            );
-            let cross = self.cross_race(&track, quality, &options, &key, &events);
-            tokio::pin!(home, cross);
-            tokio::select! {
-                result=&mut home=>match result {
-                    Ok(selected)=>{self.home_succeeded(&track,&options);return Ok(selected);},
-                    Err(home_failure)=>{self.home_failed(&track,quality,&options,&key,&home_failure);failure.merge(home_failure);let (candidates,result)=cross.await?;tracks.extend(candidates);match result{Ok(selected)=>{self.remember(&key,quality,&selected,false,&options);return Ok(selected);},Err(cross_failure)=>failure.merge(cross_failure)}},
-                },
-                result=&mut cross=>{let (candidates,result)=result?;tracks.extend(candidates);match result {
-                    Ok(selected)=>{self.remember(&key,quality,&selected,false,&options);return Ok(selected);},
-                    Err(cross_failure)=>{failure.merge(cross_failure);match home.await{Ok(selected)=>{self.home_succeeded(&track,&options);return Ok(selected);},Err(home_failure)=>{self.home_failed(&track,quality,&options,&key,&home_failure);failure.merge(home_failure);}}},
-                }},
-            }
-        } else {
-            if !home_failed {
-                match self
-                    .race(
-                        self.lanes(
-                            std::slice::from_ref(&track),
-                            quality,
-                            &options,
-                            SourceRole::Normal,
-                        ),
-                        &options,
-                        &key,
-                        &events,
-                    )
-                    .await
-                {
-                    Ok(selected) => {
-                        self.home_succeeded(&track, &options);
-                        return Ok(selected);
-                    }
-                    Err(home_failure) => {
-                        self.home_failed(&track, quality, &options, &key, &home_failure);
-                        failure.merge(home_failure);
-                    }
-                }
-            } else {
-                failure.had_candidate = true;
+        // 换源候选放在阶段外，主力超时被中止时已经搜到的同名曲目仍可交给兜底。
+        let mut found = Vec::new();
+        let normal = self.resolve_normal(&track, quality, &options, &key, &events, &mut found);
+        let result = match within(normal_deadline, normal).await {
+            Some(result) => result,
+            None => {
                 events.event(
-                    "home_failure_cache",
+                    "normal_timeout",
                     None,
                     Some(&track.platform),
                     Some(quality),
-                    true,
-                    None,
-                    Duration::ZERO,
+                    false,
+                    Some("budget_timeout"),
+                    started.elapsed(),
                 );
+                Err(Failure::timed_out())
             }
-            let (candidates, result) = self
-                .cross_race(&track, quality, &options, &key, &events)
-                .await?;
-            tracks.extend(candidates);
-            match result {
-                Ok(selected) => {
-                    self.remember(&key, quality, &selected, false, &options);
-                    return Ok(selected);
-                }
-                Err(cross_failure) => failure.merge(cross_failure),
-            }
-        }
-        // 预算/取消/本机忙不能伪装成 normal 已经全部确认失败，不能抢跑兜底。
-        if failure.inconclusive {
+        };
+        let mut failure = match result {
+            Ok(selected) => return Ok(selected),
+            Err(failure) => failure,
+        };
+        // 本机无法验证音频时换哪个音源都一样，不再消耗兜底额度。
+        if failure.local {
             return Err(failure.error());
         }
+        let tracks: Vec<_> = std::iter::once(track).chain(found).collect();
         match self
             .fallback(&tracks, quality, &options, &key, &events)
             .await
         {
             Ok(selected) => {
-                self.remember(&key, quality, &selected, true, &options);
+                // 主力只是超时、限流等暂时失败时不记结论，否则这首歌之后半小时都会直接走兜底。
+                if !failure.inconclusive {
+                    self.remember(&key, quality, &selected, true, &options);
+                }
                 Ok(selected)
             }
             Err(fallback_failure) => {
@@ -419,6 +404,109 @@ impl Playback {
                 Err(failure.error())
             }
         }
+    }
+
+    /// 本平台主力与其他平台换源；搜到的换源曲目写入 found，供后续兜底使用。
+    async fn resolve_normal(
+        &self,
+        track: &Track,
+        quality: Quality,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+        found: &mut Vec<Track>,
+    ) -> Raced {
+        let now = now_ms();
+        let home_failed = self
+            .0
+            .caches
+            .lock()
+            .unwrap()
+            .exhausted(key, quality.rank(), now);
+        let hedge = self
+            .0
+            .caches
+            .lock()
+            .unwrap()
+            .home_failing(&options.platform_key(&track.platform), now)
+            && !home_failed;
+        let mut failure = Failure::default();
+        let home = async {
+            let result = self
+                .race(
+                    self.lanes(
+                        std::slice::from_ref(track),
+                        quality,
+                        options.selection,
+                        SourceRole::Normal,
+                    ),
+                    options,
+                    key,
+                    events,
+                )
+                .await;
+            match &result {
+                Ok(_) => self.home_succeeded(track, options),
+                Err(failure) => self.home_failed(track, quality, options, key, failure),
+            }
+            result
+        };
+        let cross = async {
+            let result = self
+                .cross_race(track, quality, options, key, events, found)
+                .await;
+            if let Ok(selected) = &result {
+                self.remember(key, quality, selected, false, options);
+            }
+            result
+        };
+        if hedge {
+            events.event(
+                "cross_hedge",
+                None,
+                Some(&track.platform),
+                Some(quality),
+                false,
+                None,
+                Duration::ZERO,
+            );
+            tokio::pin!(home, cross);
+            // 任一方先成功即交付；先失败的一方只合并原因，继续等另一方。
+            let (first, home_first) = tokio::select! {
+                result = &mut home => (result, true),
+                result = &mut cross => (result, false),
+            };
+            match first {
+                Ok(selected) => return Ok(selected),
+                Err(first_failure) => failure.merge(first_failure),
+            }
+            let second = if home_first { cross.await } else { home.await };
+            return second.map_err(|second_failure| {
+                failure.merge(second_failure);
+                failure
+            });
+        }
+        if home_failed {
+            failure.had_candidate = true;
+            events.event(
+                "home_failure_cache",
+                None,
+                Some(&track.platform),
+                Some(quality),
+                true,
+                None,
+                Duration::ZERO,
+            );
+        } else {
+            match home.await {
+                Ok(selected) => return Ok(selected),
+                Err(home_failure) => failure.merge(home_failure),
+            }
+        }
+        cross.await.map_err(|cross_failure| {
+            failure.merge(cross_failure);
+            failure
+        })
     }
 
     fn remember(
@@ -471,7 +559,8 @@ impl Playback {
         options: &Options,
         key: &str,
         events: &TraceEvents,
-    ) -> Result<(Vec<Track>, Raced), PlaybackError> {
+        found: &mut Vec<Track>,
+    ) -> Raced {
         let started = Instant::now();
         let candidates =
             tokio::time::timeout(CROSS_LIMIT, self.0.catalog.cross_candidates(track)).await;
@@ -489,38 +578,31 @@ impl Playback {
             error,
             started.elapsed(),
         );
-        let candidates = match candidates {
+        *found = match candidates {
             Ok(Ok(values)) => values,
             Err(_) => {
-                return Ok((
-                    vec![],
-                    Err(Failure {
-                        inconclusive: true,
-                        timed_out: true,
-                        ..Default::default()
-                    }),
-                ));
+                return Err(Failure {
+                    inconclusive: true,
+                    timed_out: true,
+                    ..Default::default()
+                });
             }
             Ok(Err(_)) => {
-                return Ok((
-                    vec![],
-                    Err(Failure {
-                        inconclusive: true,
-                        ..Default::default()
-                    }),
-                ));
+                return Err(Failure {
+                    inconclusive: true,
+                    ..Default::default()
+                });
             }
         };
-        let lanes = self.lanes(&candidates, quality, options, SourceRole::Normal);
-        let result = self.race(lanes, options, key, events).await;
-        Ok((candidates, result))
+        let lanes = self.lanes(found, quality, options.selection, SourceRole::Normal);
+        self.race(lanes, options, key, events).await
     }
 
-    fn lanes(
+    pub(super) fn lanes(
         &self,
         tracks: &[Track],
         quality: Quality,
-        options: &Options,
+        selection: SourceSelection,
         role: SourceRole,
     ) -> VecDeque<Lane> {
         let mut lanes = Vec::new();
@@ -546,12 +628,11 @@ impl Playback {
             }
         }
         // 健康等级先于虚标高音质；同健康组再比较音质、评分与创建顺序。
-        let quality = options.selection == SourceSelection::Quality;
+        let quality = selection == SourceSelection::Quality;
         lanes.sort_by(|a, b| {
             a.candidate
-                .tier
-                .cmp(&b.candidate.tier)
-                .then_with(|| a.candidate.health.cmp(&b.candidate.health))
+                .health
+                .cmp(&b.candidate.health)
                 .then_with(|| {
                     if quality {
                         b.qualities
@@ -569,6 +650,25 @@ impl Playback {
         lanes.into()
     }
 
+    /// 兜底不竞速、不评分，按实例创建顺序逐个尝试。
+    pub(super) fn fallback_lanes(
+        &self,
+        tracks: &[Track],
+        quality: Quality,
+        selection: SourceSelection,
+    ) -> Vec<Lane> {
+        let mut lanes: Vec<_> = self
+            .lanes(tracks, quality, selection, SourceRole::Fallback)
+            .into();
+        lanes.sort_by(|a, b| {
+            a.candidate
+                .created_at
+                .cmp(&b.candidate.created_at)
+                .then_with(|| a.candidate.id.cmp(&b.candidate.id))
+        });
+        lanes
+    }
+
     async fn race(
         &self,
         mut pending: VecDeque<Lane>,
@@ -584,61 +684,30 @@ impl Playback {
         let mut grace = None;
         let mut refresh = VecDeque::new();
         let mut refreshed = false;
-        // 当前层级：同层车道并列竞速，本层在途车道全部结束且无成功后才启动更高层。
-        let mut tier = None;
         let concurrency = options.concurrency.max(1);
-        let initial_batch = concurrency.min(2);
+        let initial_batch = launch_batch(concurrency);
         let mut launch_budget = initial_batch;
         let mut hedge_deadline = None;
-        let mut hedge_delay = Duration::from_millis(400);
+        let mut delay = Duration::from_millis(400);
         let mut explore = false;
         loop {
             if active.is_empty() && best.is_none() && !pending.is_empty() {
                 launch_budget = initial_batch;
                 hedge_deadline = None;
                 explore = false;
-                let next_tier = pending.front().unwrap().candidate.tier;
-                let delays: Vec<_> = pending
-                    .iter()
-                    .take_while(|lane| lane.candidate.tier == next_tier)
-                    .filter(|lane| lane.candidate.health == HealthTier::Healthy)
-                    .map(|lane| lane.candidate.hedge_delay.as_millis() as u64)
-                    .collect();
-                hedge_delay = Duration::from_millis(if delays.is_empty() {
-                    400
-                } else {
-                    (delays.iter().sum::<u64>() / delays.len() as u64).clamp(300, 800)
-                });
+                delay = hedge_delay(&pending);
             }
             while best.is_none() && active.len() < concurrency && launch_budget > 0 {
-                let Some(next) = pending.front().map(|lane| lane.candidate.tier) else {
-                    break;
-                };
-                if !active.is_empty() && tier != Some(next) {
-                    break;
-                }
-                if !explore
-                    && pending.front().unwrap().candidate.health != HealthTier::Healthy
-                    && ranks
-                        .values()
-                        .any(|(_, health)| *health == HealthTier::Healthy)
+                let healthy_active = ranks
+                    .values()
+                    .any(|(_, health)| *health == HealthTier::Healthy);
+                if pending
+                    .front()
+                    .is_none_or(|lane| holds_back(lane.candidate.health, healthy_active, explore))
                 {
-                    // 首波不让降级/半开源抢占健康源；失败耗尽或对冲到期才探索。
                     break;
                 }
                 let mut lane = pending.pop_front().expect("队首车道刚刚确认存在");
-                if tier.is_some_and(|current| next > current) {
-                    events.event(
-                        "tier_advance",
-                        Some(&lane.candidate),
-                        Some(&lane.track.platform),
-                        lane.qualities.front().copied(),
-                        false,
-                        None,
-                        Duration::ZERO,
-                    );
-                }
-                tier = Some(next);
                 failure.had_candidate = true;
                 if let Some(pause) = self.0.sources.pause(&lane.candidate, &lane.track.platform) {
                     failure.merge(Failure::paused(pause));
@@ -679,23 +748,14 @@ impl Playback {
                 }
                 if !refreshed && !refresh.is_empty() {
                     pending = std::mem::take(&mut refresh);
-                    // 重装后的补试同样逐层进行。
-                    pending
-                        .make_contiguous()
-                        .sort_by_key(|lane| lane.candidate.tier);
-                    tier = None;
                     refreshed = true;
                     continue;
                 }
                 return Err(failure);
             }
-            let can_hedge = best.is_none()
-                && active.len() < concurrency
-                && pending
-                    .front()
-                    .is_some_and(|lane| Some(lane.candidate.tier) == tier);
+            let can_hedge = best.is_none() && active.len() < concurrency && !pending.is_empty();
             if can_hedge {
-                hedge_deadline.get_or_insert_with(|| Instant::now() + hedge_delay);
+                hedge_deadline.get_or_insert_with(|| Instant::now() + delay);
             } else {
                 hedge_deadline = None;
             }
@@ -737,6 +797,7 @@ impl Playback {
                         }
                         return Err(Failure {
                             inconclusive: true,
+                            local: true,
                             busy: error.0.code == ErrorCode::Busy,
                             decoder_unavailable: error.0.reason.as_deref()
                                 == Some("decoder_unavailable"),
@@ -753,11 +814,7 @@ impl Playback {
                             refresh.push_back(retry);
                         }
                         if !miss.stop && !lane.qualities.is_empty() {
-                            let index = pending
-                                .iter()
-                                .rposition(|next| next.candidate.tier == lane.candidate.tier)
-                                .map_or(0, |index| index + 1);
-                            pending.insert(index, lane);
+                            pending.push_back(lane);
                         }
                     }
                 }
@@ -774,19 +831,8 @@ impl Playback {
         events: &TraceEvents,
     ) -> Raced {
         let mut failure = Failure::default();
-        // 实例按层级、再按创建顺序，单实例的整条音质链完成后才轮到下一实例；不参与竞速。
-        let mut lanes = self
-            .lanes(tracks, quality, options, SourceRole::Fallback)
-            .into_iter()
-            .collect::<Vec<_>>();
-        lanes.sort_by(|a, b| {
-            a.candidate
-                .tier
-                .cmp(&b.candidate.tier)
-                .then_with(|| a.candidate.created_at.cmp(&b.candidate.created_at))
-                .then_with(|| a.candidate.id.cmp(&b.candidate.id))
-        });
-        for mut lane in lanes {
+        // 单实例的整条音质链完成后才轮到下一实例。
+        for mut lane in self.fallback_lanes(tracks, quality, options.selection) {
             failure.had_candidate = true;
             while let Some(quality) = lane.qualities.pop_front() {
                 events.event(

@@ -16,7 +16,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::songlist_catalog;
+pub(crate) use tests::{cross_catalog, songlist_catalog};
 
 #[cfg(test)]
 use std::sync::atomic::Ordering;

@@ -279,7 +279,7 @@ bin/linux-arm64/<可执行文件>
 
 ```jsonc
 "source": {
-  "role": "normal",              // normal：参与竞速与评分；fallback：只在全部 normal 候选确认失败后被顺序调用，不评分
+  "role": "normal",              // normal 或 fallback；只是插件自述的建议用途，宿主调度不读取
   "instances": "multiple",       // multiple：管理员可建多个实例；single：启用插件时宿主自动建唯一实例
   "instance": {
     "payload": {                 // 实例的主体内容；不需要则为 null
@@ -295,7 +295,7 @@ bin/linux-arm64/<可执行文件>
 
 洛雪插件：`role=normal`、`instances=multiple`、有 `payload`、无 `fields`。ChKSz 插件：`role=fallback`、`instances=single`、`payload=null`、`fields=[apiKey(secret)]`。
 
-清单里的 `role` 是实例的默认角色。宿主管理员可以按实例覆盖角色并设置调度层级，这些只影响宿主的选源顺序，不会下发给插件，也不改变实例内容指纹。
+清单里的 `role` 只说明插件的建议用途，不决定调度：新实例一律是主力，是否作为兜底由宿主管理员按实例指定。管理员指定的角色只影响宿主的选源顺序，不会下发给插件，也不改变实例内容指纹。
 
 实例的内容（`payload` 字节与 `fields` 值）、启用状态、来源 URL、更新状态都存在宿主。插件只负责把内容装载成可调用的实例。
 

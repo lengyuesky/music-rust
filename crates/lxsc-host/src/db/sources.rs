@@ -32,18 +32,14 @@ pub(crate) struct SourceInstance {
     pub retry_at: Option<i64>,
     pub update_slot: i64,
     pub update_attempts: u32,
-    /// 管理员覆盖的调度角色（其他平台）；None 跟随插件清单。不进入内容指纹，改动不重装、不清评分。
-    pub role: Option<SourceRole>,
-    /// 调度层级 1–9（其他平台），越小越先请求；同层 normal 并列竞速，fallback 按层级再按创建顺序。
-    pub tier: u8,
+    /// 其他平台的调度角色，兜底只由管理员指定。不进入内容指纹，改动不重装、不清评分。
+    pub role: SourceRole,
     /// 是否参与其他平台（非 tx）调度；false 仅排除其他平台，不影响实例本身或 QQ 音乐。
     pub dispatch_enabled: bool,
     /// 是否参与 QQ 音乐（tx）调度；false 仅排除 QQ 音乐，不影响其他平台。
     pub tx_enabled: bool,
-    /// 管理员覆盖的 QQ 音乐（tx）调度角色；None 跟随插件清单。
-    pub tx_role: Option<SourceRole>,
-    /// QQ 音乐（tx）调度层级 1–9。
-    pub tx_tier: u8,
+    /// QQ 音乐（tx）的调度角色。
+    pub tx_role: SourceRole,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -53,7 +49,6 @@ pub(crate) struct SourceInstance {
 pub(crate) struct SourceDispatchSlot {
     pub enabled: bool,
     pub role: SourceRole,
-    pub tier: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -84,29 +79,27 @@ pub(crate) struct SourceView {
     pub update_error: Option<String>,
     pub retry_at: Option<i64>,
     pub next_check_at: Option<i64>,
-    /// 生效角色（其他平台默认槽位）：管理员覆盖优先，否则为插件清单角色。
+    /// 其他平台默认槽位的角色，与 dispatch.default.role 相同。
     pub role: SourceRole,
-    pub tier: u8,
     /// 分区调度视图：default 用于除 tx 外所有平台，tx 专用于 QQ 音乐。
     pub dispatch: SourceDispatchView,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-const COLUMNS: &str = "id,plugin_id,name,enabled,payload,fields,fingerprint,meta,capabilities,state,error,url,auto_update,last_checked_at,update_result,update_error,retry_at,update_slot,update_attempts,created_at,updated_at,role,tier,dispatch_enabled,tx_enabled,tx_role,tx_tier";
+const COLUMNS: &str = "id,plugin_id,name,enabled,payload,fields,fingerprint,meta,capabilities,state,error,url,auto_update,last_checked_at,update_result,update_error,retry_at,update_slot,update_attempts,created_at,updated_at,role,dispatch_enabled,tx_enabled,tx_role";
 
-fn role_text(role: Option<SourceRole>) -> Option<&'static str> {
-    role.map(|role| match role {
+fn role_text(role: SourceRole) -> &'static str {
+    match role {
         SourceRole::Normal => "normal",
         SourceRole::Fallback => "fallback",
-    })
+    }
 }
 
-fn parse_role_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<SourceRole>> {
+fn parse_role_column(row: &Row<'_>, index: usize) -> rusqlite::Result<SourceRole> {
     match row.get::<_, Option<String>>(index)?.as_deref() {
-        None => Ok(None),
-        Some("normal") => Ok(Some(SourceRole::Normal)),
-        Some("fallback") => Ok(Some(SourceRole::Fallback)),
+        None | Some("normal") => Ok(SourceRole::Normal),
+        Some("fallback") => Ok(SourceRole::Fallback),
         Some(_) => Err(rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
@@ -145,11 +138,9 @@ fn instance_row(row: &Row<'_>) -> rusqlite::Result<SourceInstance> {
         created_at: row.get(19)?,
         updated_at: row.get(20)?,
         role: parse_role_column(row, 21)?,
-        tier: row.get(22)?,
-        dispatch_enabled: row.get(23)?,
-        tx_enabled: row.get(24)?,
-        tx_role: parse_role_column(row, 25)?,
-        tx_tier: row.get(26)?,
+        dispatch_enabled: row.get(22)?,
+        tx_enabled: row.get(23)?,
+        tx_role: parse_role_column(row, 24)?,
     })
 }
 
@@ -210,10 +201,10 @@ impl Db {
                 let other: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM source_instances WHERE plugin_id=?1 AND id<>?2)", params![value.plugin_id,value.id], |row| row.get(0))?;
                 if other { return Ok(false); }
             }
-            tx.execute("INSERT INTO source_instances(id,plugin_id,name,enabled,payload,fields,fingerprint,meta,capabilities,state,error,url,auto_update,last_checked_at,update_result,update_error,retry_at,update_slot,update_attempts,created_at,updated_at,role,tier,dispatch_enabled,tx_enabled,tx_role,tx_tier)
-                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,payload=excluded.payload,fields=excluded.fields,fingerprint=excluded.fingerprint,meta=excluded.meta,capabilities=excluded.capabilities,state=excluded.state,error=excluded.error,url=excluded.url,auto_update=excluded.auto_update,last_checked_at=excluded.last_checked_at,update_result=excluded.update_result,update_error=excluded.update_error,retry_at=excluded.retry_at,update_slot=excluded.update_slot,update_attempts=excluded.update_attempts,updated_at=excluded.updated_at,role=excluded.role,tier=excluded.tier,dispatch_enabled=excluded.dispatch_enabled,tx_enabled=excluded.tx_enabled,tx_role=excluded.tx_role,tx_tier=excluded.tx_tier",
-                params![value.id,value.plugin_id,value.name,value.enabled,value.payload,serde_json::to_string(&value.fields)?,value.fingerprint,serde_json::to_string(&value.meta)?,serde_json::to_string(&value.capabilities)?,value.state,value.error,value.url,value.auto_update,value.last_checked_at,value.update_result,value.update_error,value.retry_at,value.update_slot,value.update_attempts,value.created_at,value.updated_at,role_text(value.role),value.tier,value.dispatch_enabled,value.tx_enabled,role_text(value.tx_role),value.tx_tier])?;
+            tx.execute("INSERT INTO source_instances(id,plugin_id,name,enabled,payload,fields,fingerprint,meta,capabilities,state,error,url,auto_update,last_checked_at,update_result,update_error,retry_at,update_slot,update_attempts,created_at,updated_at,role,dispatch_enabled,tx_enabled,tx_role)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,payload=excluded.payload,fields=excluded.fields,fingerprint=excluded.fingerprint,meta=excluded.meta,capabilities=excluded.capabilities,state=excluded.state,error=excluded.error,url=excluded.url,auto_update=excluded.auto_update,last_checked_at=excluded.last_checked_at,update_result=excluded.update_result,update_error=excluded.update_error,retry_at=excluded.retry_at,update_slot=excluded.update_slot,update_attempts=excluded.update_attempts,updated_at=excluded.updated_at,role=excluded.role,dispatch_enabled=excluded.dispatch_enabled,tx_enabled=excluded.tx_enabled,tx_role=excluded.tx_role",
+                params![value.id,value.plugin_id,value.name,value.enabled,value.payload,serde_json::to_string(&value.fields)?,value.fingerprint,serde_json::to_string(&value.meta)?,serde_json::to_string(&value.capabilities)?,value.state,value.error,value.url,value.auto_update,value.last_checked_at,value.update_result,value.update_error,value.retry_at,value.update_slot,value.update_attempts,value.created_at,value.updated_at,role_text(value.role),value.dispatch_enabled,value.tx_enabled,role_text(value.tx_role)])?;
             if previous.is_some_and(|old| old.1 != value.fingerprint) {
                 tx.execute("DELETE FROM source_schedules WHERE instance_id=?1", [&value.id])?;
             }

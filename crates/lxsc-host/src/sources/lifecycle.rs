@@ -139,7 +139,6 @@ impl Sources {
                 url: None,
                 auto_update: false,
                 role: None,
-                tier: None,
                 dispatch: None,
             };
             let service = self.clone();

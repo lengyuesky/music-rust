@@ -286,6 +286,35 @@ pub(crate) fn songlist_catalog(db: Db, replies: Vec<SonglistResponse>) -> Catalo
     )
 }
 
+/// 播放换源回归：平台 tx 的搜索固定返回给定曲目。
+pub(crate) fn cross_catalog(db: Db, tracks: Vec<Track>) -> Catalog {
+    let platforms = Arc::new(MockPlatforms {
+        ready: vec![PlatformSpec {
+            id: "tx".into(),
+            name: "测试换源平台".into(),
+            capabilities: vec![PlatformCapability::SearchTracks],
+        }],
+        handler: Arc::new(move |platform, operation, _| {
+            assert_eq!(
+                (platform.as_str(), operation),
+                ("tx", Operation::SearchTracks)
+            );
+            let reply = page(tracks.clone(), false);
+            Box::pin(async move { Ok(reply) })
+        }),
+        calls: Mutex::new(Vec::new()),
+    });
+    Catalog::assemble(
+        db,
+        platforms,
+        Arc::new(TestSettings::default()),
+        Arc::new(SystemClock),
+        Arc::new(NoMetadataHttp),
+        Arc::new(NoSourceMetadata),
+        0,
+    )
+}
+
 #[test]
 fn 平台未找到保持调试日志而其他调用失败可见且不改变前端提示() {
     #[derive(Clone)]

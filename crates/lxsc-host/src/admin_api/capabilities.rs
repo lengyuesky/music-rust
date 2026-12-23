@@ -88,7 +88,7 @@ fn endpoints() -> Vec<Endpoint> {
             "/sources/instances",
             "创建音源实例，遵循 CreateInstance；返回脱敏视图",
             json!({}),
-            json!({"pluginId": "meting", "name": "示例音源", "enabled": true, "fields": {}, "role": "normal", "tier": 1, "autoUpdate": false}),
+            json!({"pluginId": "meting", "name": "示例音源", "enabled": true, "fields": {}, "role": "normal", "autoUpdate": false}),
         ),
         (
             "GET",
@@ -109,7 +109,7 @@ fn endpoints() -> Vec<Endpoint> {
             "/sources/instances/{id}",
             "修改实例，遵循 InstancePatch；省略字段不改",
             json!({}),
-            json!({"name": "测试音源", "enabled": true, "fields": {}, "role": "normal", "tier": 1, "autoUpdate": false}),
+            json!({"name": "测试音源", "enabled": true, "fields": {}, "role": "normal", "autoUpdate": false}),
         ),
         (
             "POST",

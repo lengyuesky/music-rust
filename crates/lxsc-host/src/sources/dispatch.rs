@@ -18,22 +18,19 @@ impl Sources {
             .values()
             .filter(|r| r.enabled && r.state == "ready")
             .filter_map(|r| {
-                let (scope_enabled, scope_role, scope_tier) = if platform == "tx" {
-                    (r.tx_enabled, r.tx_role, r.tx_tier)
+                let (scope_enabled, scope_role) = if platform == "tx" {
+                    (r.tx_enabled, r.tx_role)
                 } else {
-                    (r.dispatch_enabled, r.role, r.tier)
+                    (r.dispatch_enabled, r.role)
                 };
-                if !scope_enabled {
+                if !scope_enabled || scope_role != role {
                     return None;
                 }
                 let plugin = plugins.iter().find(|p| {
                     p.manifest.id == r.plugin_id
                         && p.enabled
                         && p.state == PluginState::Ready
-                        && p.manifest.source.as_ref().is_some_and(|s| {
-                            // 管理员覆盖的角色优先，否则跟随插件清单。
-                            scope_role.unwrap_or(s.role) == role
-                        })
+                        && p.manifest.source.is_some()
                 })?;
                 let candidate = Candidate {
                     id: r.id.clone(),
@@ -41,7 +38,6 @@ impl Sources {
                     name: r.name.clone(),
                     fingerprint: r.fingerprint.clone(),
                     role,
-                    tier: scope_tier,
                     health: HealthTier::Healthy,
                     score: 0.0,
                     hedge_delay: Duration::from_millis(400),
@@ -67,14 +63,26 @@ impl Sources {
         }
         // 旧 media 历史仍可读取，但播放评分只使用端到端 musicUrl。
         candidates.sort_by(|a, b| {
-            a.tier
-                .cmp(&b.tier)
-                .then_with(|| a.health.cmp(&b.health))
+            a.health
+                .cmp(&b.health)
                 .then_with(|| b.score.total_cmp(&a.score))
                 .then_with(|| a.created_at.cmp(&b.created_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
         candidates
+    }
+    /// 是否有可参与调度的兜底实例；主力阶段据此为兜底预留时间。
+    pub(crate) fn has_fallback(&self) -> bool {
+        let plugins = self.0.backend.plugins();
+        self.0.records.read().unwrap().values().any(|r| {
+            r.enabled
+                && r.state == "ready"
+                && ((r.dispatch_enabled && r.role == SourceRole::Fallback)
+                    || (r.tx_enabled && r.tx_role == SourceRole::Fallback))
+                && plugins.iter().any(|p| {
+                    p.manifest.id == r.plugin_id && p.enabled && p.state == PluginState::Ready
+                })
+        })
     }
     pub(crate) fn pause(&self, candidate: &Candidate, platform: &str) -> Option<SchedulePause> {
         if candidate.role == SourceRole::Fallback {

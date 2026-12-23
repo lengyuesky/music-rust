@@ -161,12 +161,10 @@ pub(crate) struct DispatchSlotPatch {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub role: Option<SourceRole>,
-    #[serde(default)]
-    pub tier: Option<i64>,
 }
 impl DispatchSlotPatch {
     fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.role.is_none() && self.tier.is_none()
+        self.enabled.is_none() && self.role.is_none()
     }
 }
 
@@ -201,38 +199,15 @@ pub(crate) struct CreateInstance {
     pub url: Option<String>,
     #[serde(default)]
     pub auto_update: bool,
-    /// 省略或 null 跟随插件清单角色。
+    /// 省略或 null 为主力；兜底只由管理员指定，不读取插件清单的 role。
     #[serde(default)]
     pub role: Option<SourceRole>,
-    /// 省略或 null 为第 1 层。
-    #[serde(default)]
-    pub tier: Option<i64>,
     /// 分区调度覆盖：default 用于其他平台，tx 专用于 QQ 音乐。
     #[serde(default)]
     pub dispatch: Option<DispatchPatch>,
 }
 fn enabled_default() -> bool {
     true
-}
-
-pub(crate) const MIN_TIER: u8 = 1;
-pub(crate) const MAX_TIER: u8 = 9;
-
-fn dispatch_tier(tier: Option<i64>) -> Result<Option<u8>, SourceError> {
-    tier.map(|tier| {
-        u8::try_from(tier)
-            .ok()
-            .filter(|tier| (MIN_TIER..=MAX_TIER).contains(tier))
-            .ok_or_else(|| SourceError::bad_request("调度层级必须是 1–9 的整数"))
-    })
-    .transpose()
-}
-fn manifest_role(plugin: &PluginView) -> SourceRole {
-    plugin.manifest.source.as_ref().unwrap().role
-}
-/// 与插件清单一致的角色存为 None，之后插件默认角色变化时仍跟随清单。
-fn role_override(role: SourceRole, plugin: &PluginView) -> Option<SourceRole> {
-    (role != manifest_role(plugin)).then_some(role)
 }
 
 #[derive(Default, Deserialize)]
@@ -249,14 +224,12 @@ pub(crate) struct InstancePatch {
     pub auto_update: Option<bool>,
     // 调度设置；省略或 null 不改。只改调度设置时不重装、不改内容指纹。
     pub role: Option<SourceRole>,
-    pub tier: Option<i64>,
     #[serde(default)]
     pub dispatch: Option<DispatchPatch>,
 }
 impl InstancePatch {
     fn dispatch_only(&self) -> bool {
         (self.role.is_some()
-            || self.tier.is_some()
             || self
                 .dispatch
                 .as_ref()
@@ -277,7 +250,6 @@ pub(crate) struct Candidate {
     pub name: String,
     pub fingerprint: String,
     pub role: SourceRole,
-    pub tier: u8,
     pub health: HealthTier,
     pub score: f64,
     pub hedge_delay: Duration,
@@ -580,19 +552,12 @@ impl Sources {
             hash.update(record.fingerprint.as_bytes());
             hash.update([u8::from(record.enabled)]);
             hash.update(serde_json::to_vec(&record.capabilities).expect("协议能力可序列化"));
-            // 调度角色、层级与单边开关改变选源顺序，旧直链、换源结论和失败缓存都须作废。
-            let encode_role = |role: Option<SourceRole>| match role {
-                None => 0,
-                Some(SourceRole::Normal) => 1,
-                Some(SourceRole::Fallback) => 2,
-            };
+            // 调度角色与单边开关改变选源顺序，旧直链、换源结论和失败缓存都须作废。
             hash.update([
-                encode_role(record.role),
-                record.tier,
+                u8::from(record.role == SourceRole::Fallback),
                 u8::from(record.dispatch_enabled),
                 u8::from(record.tx_enabled),
-                encode_role(record.tx_role),
-                record.tx_tier,
+                u8::from(record.tx_role == SourceRole::Fallback),
             ]);
         }
         hex::encode(hash.finalize())
@@ -627,18 +592,15 @@ impl Sources {
             update_error: r.update_error.clone(),
             retry_at: r.retry_at,
             next_check_at: updates::next_check(r, now_ms()),
-            role: r.role.unwrap_or_else(|| manifest_role(&plugin)),
-            tier: r.tier,
+            role: r.role,
             dispatch: SourceDispatchView {
                 default: SourceDispatchSlot {
                     enabled: r.dispatch_enabled,
-                    role: r.role.unwrap_or_else(|| manifest_role(&plugin)),
-                    tier: r.tier,
+                    role: r.role,
                 },
                 tx: SourceDispatchSlot {
                     enabled: r.tx_enabled,
-                    role: r.tx_role.unwrap_or_else(|| manifest_role(&plugin)),
-                    tier: r.tx_tier,
+                    role: r.tx_role,
                 },
             },
             created_at: r.created_at,

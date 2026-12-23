@@ -109,7 +109,7 @@ Linux 套接字绝对路径不能超过 107 字节，启动会为最长合法插
 
 `AppState` 是 `Arc<AppServices>` 的轻量克隆，全部字段、唯一装配顺序与扩展登记点见 [开发指南](host-dev-guide.md)。曲库已经注入真实 `Sources` 与 `OutboundClient`，Web、TCP 和 Unix 能力入口共用同一服务实例。
 
-播放预算与评分以当前 Rust 代码为准，不再指向 Go 分支：源取链 4 秒，取链与验证单次上限 8 秒，解码探测 3 秒，整体准备 30 秒；实例的生效角色（管理员覆盖或清单 role）与 1–9 层级决定顺序：normal 同层并列竞速、逐层推进，固定失败合并窗口、评分、冷却和限流持久化；fallback 不竞速/评分，只有 normal 全部确认失败后才按层级、创建顺序依次调用。详细语义见 [音源 API](web-api/sources.md) 和 [取流 API](web-api/stream.md)。
+播放预算与评分以当前 Rust 代码为准，不再指向 Go 分支：源取链 4 秒，取链与验证单次上限 8 秒，解码探测 3 秒，整体准备 30 秒；实例只分主力（normal）与兜底（fallback），角色由管理员按分区（QQ 音乐／其他平台）指定，新实例默认主力，不读清单 role。主力阶梯式竞速，固定失败合并窗口、评分、冷却和限流持久化；兜底不竞速/评分，主力与换源没有结果时按创建顺序依次调用。存在兜底时主力与换源合计上限 15 秒；只有本机无法解码时不进入兜底。详细语义见 [音源 API](web-api/sources.md) 和 [取流 API](web-api/stream.md)。
 
 ## 4. 数据库
 
@@ -124,7 +124,7 @@ SQLite 使用 WAL，开启外键；所有字段实际定义以 `migrations/0001_
 | `settings` | `key` PK、JSON 文本 `value`；运行时写入后发布同一内存快照 |
 | `plugins` | `id` PK、kind/version/enabled、origin/origin_url、segment/root_mount、加密 settings、安装/更新时间；清单每次从目录读取 |
 | `plugin_storage` | 无外键，PK(plugin_id, BLOB key)，按字节序；值为合法 JSON <=64 KiB，可按卸载开关保留 |
-| `source_instances` | 主体、加密 fields、fingerprint、meta/capabilities、state/error、URL/auto_update、检查结果与 retry_at、持久 update_slot/update_attempts、调度 role（NULL 跟随清单）/tier（1–9）、创建/更新时间 |
+| `source_instances` | 主体、加密 fields、fingerprint、meta/capabilities、state/error、URL/auto_update、检查结果与 retry_at、持久 update_slot/update_attempts、调度 role/tx_role（NULL 视为主力）与 dispatch_enabled/tx_enabled（QQ 音乐用 tx_*，其他平台用前者）、创建/更新时间 |
 | `source_schedules` | instance_id PK（级联删除）、JSON payload；指纹变更作废调度 |
 
 ### 4.2 曲库与资料库

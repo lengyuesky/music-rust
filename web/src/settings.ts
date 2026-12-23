@@ -24,7 +24,7 @@ export const settingGroups: SettingGroup[] = [
   ] },
   { title: '选源与音频交付', fields: [
     { key: 'sourceSelection', label: '选源模式', type: 'select', options: [{ label: '音质优先', value: 'quality' }, { label: '速度优先', value: 'speed' }] },
-    { key: 'sourceConcurrency', label: '同层并发上限', type: 'number', min: 1, max: 10, help: '同一层音源同时取链的最多个数' },
+    { key: 'sourceConcurrency', label: '同时请求上限', type: 'number', min: 1, max: 10, help: '一次播放最多同时向几个主力音源取链；兜底始终逐个尝试' },
     { key: 'streamMode', label: '音频交付模式', type: 'select', options: [{ label: '自动直链 / 安全代理', value: 'redirect' }, { label: '强制直链（可能被 HTTPS 浏览器阻止）', value: 'force_redirect' }, { label: '全部宿主代理', value: 'proxy' }] },
     { key: 'urlCacheTTL', label: '直链缓存有效期', type: 'select', options: [{ label: '永久（-1）', value: -1 }, { label: '关闭（0）', value: 0 }, { label: '1 天', value: 86400 }, { label: '7 天', value: 604800 }, { label: '30 天', value: 2592000 }], help: '降档、QQ 与兜底结果仍受更严格的缓存上限约束' },
   ] },

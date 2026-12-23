@@ -1055,6 +1055,10 @@ async fn configure_sources(
         fallback["state"] == "unconfigured" && fallback["fields"]["apiKey"]["isSet"] == false,
         "未配置的兜底不是草稿"
     );
+    ensure!(
+        fallback["role"] == "normal",
+        "清单声明的兜底不应替管理员生效"
+    );
     let fallback_id = fallback["id"]
         .as_str()
         .context("没有自动创建兜底实例")?
@@ -1063,7 +1067,10 @@ async fn configure_sources(
         .web_json(
             Method::PATCH,
             &format!("/sources/instances/{fallback_id}"),
-            Some(json!({"fields":{"apiKey":API_KEY}})),
+            Some(json!({
+                "fields":{"apiKey":API_KEY},
+                "dispatch":{"default":{"role":"fallback"},"tx":{"role":"fallback"}}
+            })),
         )
         .await?;
     ensure!(

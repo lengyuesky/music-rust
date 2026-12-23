@@ -247,6 +247,7 @@ impl Playback {
                         timed_out: error == ProbeError::Timeout,
                         busy: error == ProbeError::Busy,
                         decoder_unavailable: error == ProbeError::DecoderUnavailable,
+                        ..Default::default()
                     },
                     stop: error.stops_lane(),
                     refresh: error.expired(),
