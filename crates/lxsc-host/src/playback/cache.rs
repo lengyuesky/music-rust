@@ -20,6 +20,7 @@ pub(super) type ProbeFlight = (
 );
 #[derive(Default)]
 pub(super) struct Caches {
+    pub waves: std::collections::HashMap<(String, lxsc_proto::Quality), super::policy::WaveHistory>,
     pub exhausted: BTreeMap<String, (u8, i64)>,
     pub final_failed: BTreeMap<String, (u8, i64)>,
     pub substitutes: BTreeMap<String, Conclusion>,
@@ -28,6 +29,7 @@ pub(super) struct Caches {
     pub generation: u64,
     pub feedback: BTreeMap<String, bool>,
     pub platform_failures: BTreeMap<String, (u32, i64)>,
+    pub platform_stalls: BTreeMap<String, (u32, i64)>,
 }
 impl Caches {
     pub(super) fn clear(&mut self) {
@@ -154,6 +156,7 @@ impl Caches {
     }
     pub(super) fn home_result(&mut self, key: String, ok: bool, now: i64) {
         if ok {
+            self.platform_stalls.remove(&key);
             self.platform_failures.remove(&key);
         } else {
             let failure = self.platform_failures.entry(key).or_default();
@@ -161,16 +164,43 @@ impl Caches {
             failure.1 = now;
         }
     }
+    pub(super) fn home_timeout(&mut self, key: String, now: i64) {
+        let (count, last) = self.platform_stalls.entry(key).or_default();
+        *count = if now - *last < 120_000 {
+            count.saturating_add(1)
+        } else {
+            1
+        };
+        *last = now;
+    }
     pub(super) fn home_failing(&self, key: &str, now: i64) -> bool {
         self.platform_failures
             .get(key)
             .is_some_and(|&(count, at)| count >= 3 && now - at < 600_000)
+            || self
+                .platform_stalls
+                .get(key)
+                .is_some_and(|&(count, at)| count >= 2 && now - at < 120_000)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 短期重复超时提前换源且成功即恢复() {
+        let mut c = Caches::default();
+        c.home_timeout("wy".into(), 1000);
+        assert!(!c.home_failing("wy", 1000));
+        c.home_timeout("wy".into(), 130_000);
+        assert!(!c.home_failing("wy", 130_000));
+        c.home_timeout("wy".into(), 131_000);
+        assert!(c.home_failing("wy", 131_001));
+        assert!(!c.home_failing("tx", 131_001));
+        assert!(!c.home_failing("wy", 251_000));
+        c.home_result("wy".into(), true, 132_000);
+        assert!(!c.home_failing("wy", 132_001));
+    }
     #[test]
     fn 失败结论在密集重试下固定过期且较高档新结论可更新() {
         let mut c = Caches::default();

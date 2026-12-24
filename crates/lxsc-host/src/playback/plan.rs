@@ -1,13 +1,14 @@
 //! 调度预览：用正式取链的候选、暂停判断和启动参数，推演“前面的一直没有结果”时谁先谁后。
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use lxsc_proto::{Quality, SourceRole, Track};
 use serde::Serialize;
 
 use super::{
     Playback,
-    selection::{Lane, hedge_delay, holds_back, launch_batch},
+    policy::{Policy, holds_back},
+    selection::Lane,
 };
 use crate::{
     db::now_ms,
@@ -34,7 +35,7 @@ pub(crate) struct DispatchPlan {
 pub(crate) struct PlannedSource {
     pub instance_id: String,
     pub name: String,
-    /// 相对首波的启动时间；None 表示并发已满，要等前面的失败才补位。
+    /// 假设前序全部卡在取链阶段，None 表示只能等空位。
     pub start_ms: Option<u64>,
     pub state: SourceState,
     pub until: Option<i64>,
@@ -53,21 +54,41 @@ pub(crate) enum SourceState {
     Quarantined,
 }
 
-/// 与 race 的启动循环一致：每批最多 launch_batch 个，首批不抢跑降级源，直到占满并发。
-fn start_times(health: &[HealthTier], concurrency: usize, hedge: Duration) -> Vec<Option<u64>> {
-    let mut starts = vec![None; health.len()];
-    let limit = concurrency.max(1).min(health.len());
-    let (mut next, mut wave) = (0, 0);
-    while next < limit {
-        for _ in 0..launch_batch(concurrency.max(1)) {
-            let healthy_active = health[..next].contains(&HealthTier::Healthy);
-            if next == limit || holds_back(health[next], healthy_active, wave > 0) {
+fn start_times(
+    lanes: &[(HealthTier, Duration)],
+    concurrency: usize,
+    policy: &Policy,
+) -> Vec<Option<u64>> {
+    let mut starts = vec![None; lanes.len()];
+    let mut stalled = Vec::new();
+    let mut at = Duration::ZERO;
+    let mut budget = policy.initial;
+    let mut replace_after = Duration::ZERO;
+    for (i, &(health, stall)) in lanes.iter().enumerate() {
+        if i >= concurrency {
+            if concurrency < 2 || health != HealthTier::Healthy || stalled.is_empty() {
                 break;
             }
-            starts[next] = Some(wave * hedge.as_millis() as u64);
-            next += 1;
+            let index = stalled
+                .iter()
+                .enumerate()
+                .skip(usize::from(i > concurrency))
+                .min_by_key(|(_, t)| **t)
+                .unwrap()
+                .0;
+            at = at.max(replace_after).max(stalled.remove(index));
+            replace_after = at + policy.delay;
+        } else {
+            if budget == 0 || holds_back(health, !stalled.is_empty(), !at.is_zero()) {
+                at += policy.delay;
+                budget = policy.batch;
+            }
+            budget -= 1;
         }
-        wave += 1;
+        starts[i] = Some(at.as_millis() as u64);
+        if health == HealthTier::Healthy {
+            stalled.push(at + stall);
+        }
     }
     starts
 }
@@ -90,23 +111,29 @@ impl Playback {
             extra: None,
         };
         let tracks = std::slice::from_ref(&track);
-        let (mut ready, mut paused) = (Vec::new(), Vec::new());
+        let (mut ready, mut paused) = (VecDeque::new(), Vec::new());
         for lane in self.lanes(tracks, quality, values.source_selection, SourceRole::Normal) {
             match self.0.sources.pause(&lane.candidate, platform) {
                 Some(pause) => paused.push((lane, pause)),
-                None => ready.push(lane),
+                None => ready.push_back(lane),
             }
         }
         let concurrency = values.source_concurrency as usize;
-        let hedge = hedge_delay(&ready);
-        let health: Vec<_> = ready.iter().map(|lane| lane.candidate.health).collect();
+        let throttled = paused
+            .iter()
+            .any(|(_, pause)| *pause == SchedulePause::Backoff);
+        let policy = self.policy(&mut ready, concurrency, throttled, true);
+        let lanes: Vec<_> = ready
+            .iter()
+            .map(|lane| (lane.candidate.health, policy.stall(lane)))
+            .collect();
         DispatchPlan {
             platform: platform.into(),
             quality,
             selection: values.source_selection,
             concurrency,
-            hedge_ms: hedge.as_millis() as u64,
-            normal: start_times(&health, concurrency, hedge)
+            hedge_ms: policy.delay.as_millis() as u64,
+            normal: start_times(&lanes, concurrency, &policy)
                 .into_iter()
                 .zip(&ready)
                 .map(|(start_ms, lane)| PlannedSource {
@@ -180,22 +207,38 @@ mod tests {
     #[test]
     fn 启动时间受首波上限并发上限和健康优先约束() {
         use HealthTier::{Degraded, Healthy};
-        let hedge = Duration::from_millis(400);
+        let policy = Policy {
+            initial: 2,
+            batch: 2,
+            delay: Duration::from_millis(250),
+            history: None,
+        };
+        let predict = |tiers: &[HealthTier], limit| {
+            let lanes: Vec<_> = tiers
+                .iter()
+                .map(|&t| (t, Duration::from_millis(500)))
+                .collect();
+            start_times(&lanes, limit, &policy)
+        };
         assert_eq!(
-            start_times(&[Healthy; 5], 3, hedge),
-            [Some(0), Some(0), Some(400), None, None]
+            predict(&[Healthy; 5], 3),
+            [Some(0), Some(0), Some(250), Some(500), Some(750)]
         );
         assert_eq!(
-            start_times(&[Healthy; 5], 5, hedge),
-            [Some(0), Some(0), Some(400), Some(400), Some(800)]
+            predict(&[Healthy; 4], 2),
+            [Some(0), Some(0), Some(500), Some(1000)]
+        );
+        assert_eq!(
+            predict(&[Healthy; 5], 5),
+            [Some(0), Some(0), Some(250), Some(250), Some(500)]
         );
         // 只有一个健康源时首波不带降级源；全部降级时才允许它们直接首发。
         assert_eq!(
-            start_times(&[Healthy, Degraded, Degraded], 3, hedge),
-            [Some(0), Some(400), Some(400)]
+            predict(&[Healthy, Degraded, Degraded], 3),
+            [Some(0), Some(250), Some(250)]
         );
-        assert_eq!(start_times(&[Degraded; 2], 3, hedge), [Some(0), Some(0)]);
-        assert_eq!(start_times(&[Healthy; 2], 1, hedge), [Some(0), None]);
-        assert!(start_times(&[], 3, hedge).is_empty());
+        assert_eq!(predict(&[Degraded; 2], 3), [Some(0), Some(0)]);
+        assert_eq!(predict(&[Healthy; 2], 1), [Some(0), None]);
+        assert!(predict(&[], 3).is_empty());
     }
 }

@@ -117,7 +117,7 @@ fn candidate() -> Candidate {
         role: lxsc_proto::SourceRole::Normal,
         health: crate::sources::HealthTier::Healthy,
         score: 0.0,
-        hedge_delay: Duration::from_millis(400),
+        recent: Default::default(),
         capabilities: vec![],
         created_at: 1,
     }

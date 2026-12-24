@@ -285,7 +285,7 @@ async fn 音源_web_默认主力并可修改角色且预览调度顺序() {
     assert_eq!(
         plan,
         json!({
-            "platform":"wy","quality":"flac","selection":"quality","concurrency":3,"hedgeMs":400,
+            "platform":"wy","quality":"flac","selection":"quality","concurrency":3,"hedgeMs":250,
             "normal":[planned(0, json!(0))],"paused":[],"fallback":[planned(1, json!(null))]
         })
     );

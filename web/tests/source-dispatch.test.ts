@@ -69,7 +69,7 @@ describe('播放调度页面', () => {
     expect(mocks.api).toHaveBeenCalledWith('/sources/dispatch?platform=wy', expect.anything())
     const closed = text(await html())
     expect(closed).toMatch(/立即 1 音源b 2 音源a 0\.4 秒后 3 音源c 等空位 4 音源d 暂停中，先跳过 音源p 隔离 12 分 .*兜底 1 音源f/)
-    expect(closed).toContain('音质优先 · 最多同时请求 3 个')
+    expect(closed).toContain('音质优先 · 最多同时请求 3 个 · 首批 2 个 · 400 毫秒后追加')
     for (const detail of ['96%', '洛雪插件', '0.8 秒', 'FLAC']) expect(closed).not.toContain(detail)
     state.openId = 'b'
     const open = await html()

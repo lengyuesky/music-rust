@@ -51,13 +51,15 @@
 
 ### 准备、缓存与错误
 
-quality 模式优先健康等级，再比较请求档、评分与创建顺序，允许源内及源间降档；已有较低档成功后，只再等待在途更高档最多 1 秒，不继续扩展候选。speed 模式选最早可播放结果。sourceConcurrency 是主力实际在途的取链＋验证上限，home/cross hedge 共享额度。首波最多启动 2 个实例；未成功且有剩余额度时，按健康源历史 p50 的平均值安排下一波（限制在 300–800 毫秒，无可用样本时为 400 毫秒），失败会立即补位。降级/半开源不抢占健康源首波，失败耗尽或对冲到期后才探索。
+quality 模式优先健康等级，再比较请求档、动态评分与创建顺序，允许源内及源间降档。已有可播放结果后停止扩展，只等在途更高档。已有 FLAC 及以上时再等 150–300 毫秒，其他档再等 300–500 毫秒，具体按更高档候选近期 P90 加 50 毫秒确定。若更高档候选都已降级或近期成功率、达标率很低，只等 75 毫秒。后续成功不会延长等待期限。speed 模式选最早可播放结果。
+
+sourceConcurrency 是主力实际在途的取链＋验证上限，本平台和跨平台共享额度。首批按近期表现发起 1–3 路，按首批首次成功耗时的 P90 自适应追加，默认间隔 250 毫秒，失败立即补位。满并发时可替换取链过慢的健康实例。详见[自适应竞速](sources.md#自适应竞速)。
 
 选源依次为本平台主力（normal）、换平台主力、兜底（fallback），角色只由管理员指定（见 [音源 API](sources.md) 的“主力与兜底”）。所在平台主力都没有结果时，通过 catalog 搜索严格同歌手、同版本、相近时长的换平台候选，同样阶梯式竞速；仍没有结果就按创建顺序逐个尝试兜底，换源搜到的曲目一并交给兜底。
 
 存在可用兜底时，主力不论因何没有结果都会转入兜底，包括超时、断网、限流或隔离暂停、换源搜索失败及插件返回 unavailable/busy。唯一例外是本机无法验证音频（缺少解码器或解码排队已满），直接返回原错误，不调用兜底。存在兜底时主力与换源合计最多 15 秒，到时中止并记 `normal_timeout` 事件；没有兜底时不设此上限。限流和隔离都保留 `source_paused` 诊断事件，指定实例测试仍提示限流或故障暂停。
 
-同曲目、音质、配置及交付条件的正式准备合并，最后一个等待者取消即撤销共享准备任务。正式播放开始选择前，会登记为同曲目、同音质、同配置指纹的在途预取的等待者，最多等约 1 秒；该等待也保护预取任务免于预取客户端取消。预取成功后，正式播放从已有直链缓存正常取用，交付条件不同则按正常规则重新探测，不直接共享预取的选择结果。预取失败或等待超时立即回到正式流程，不继承预取失败结论、不为预取记分，也不将其失败事件并入播放诊断；等待计入整体准备期限，取消及最后等待者离开仍会撤销任务。预取本身仅 1 路并发、交付偏好 auto，预算 12 秒；urlCacheTTL=0 时直接跳过。
+同曲目、音质、配置及交付条件的正式准备合并，最后一个等待者取消即撤销共享准备任务。正式播放开始选择前，会登记为同曲目、同音质、同配置指纹的在途预取的等待者。可并发且至少两个健康主力可用时，按首批历史等待 100–500 毫秒（默认 250 毫秒），其他情况最多等 1 秒。该等待也保护预取任务免于预取客户端取消。预取成功后，正式播放从已有直链缓存正常取用，交付条件不同则按正常规则重新探测，不直接共享预取的选择结果。预取失败或等待超时立即回到正式流程，不继承预取失败结论、不为预取记分，也不将其失败事件并入播放诊断；等待计入整体准备期限，取消及最后等待者离开仍会撤销任务。预取本身仅 1 路并发、交付偏好 auto，预算 12 秒；urlCacheTTL=0 时直接跳过。
 
 单次取链 4 秒，取链＋探测单次上限 8 秒，真实探测 3 秒，换平台搜索 5 秒，整体准备 30 秒。解码槽位按 CPU 数限制为 1–4 个，槽位不足时在探测预算内排队；截止时仍等待本机槽位则返回 busy，不当成音源超时、不扣分、不删除有效直链缓存，decoder_unavailable 同样保留缓存。全局准备准入 16、队列 32、每用户 4，最多等 2 秒；代理传输准入 32、无排队、每用户 4。未消费票据固定 30 秒过期并释放上游连接与额度。
 
@@ -96,4 +98,4 @@ quality 模式优先健康等级，再比较请求档、评分与创建顺序，
 
 返回 `{"items":[事件对象]}`，与详情采用同一事务内的权限判断。
 
-事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、cross_search、cross_hedge、normal_timeout、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。
+事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、source_replaced、cross_search、cross_hedge、normal_timeout、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。source_replaced 标记取链较慢的请求被替换，elapsedMs 为撤销时已等待的时长。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。

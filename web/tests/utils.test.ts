@@ -231,7 +231,8 @@ describe('音源播放调度', () => {
       ['立即', ['1b', '2a']], ['0.4 秒后', ['3c']], ['等空位', ['4e', '5d']],
     ])
     expect(dispatchBatches([])).toEqual([])
-    expect([347, 800, 1000, 1240].map(dispatchBatchTitle)).toEqual(['0.3 秒后', '0.8 秒后', '1 秒后', '1.2 秒后'])
+    expect(dispatchBatchTitle(250)).toBe('0.25 秒后')
+    expect([347, 800, 1000, 1240].map(dispatchBatchTitle)).toEqual(['0.347 秒后', '0.8 秒后', '1 秒后', '1.24 秒后'])
   })
   it('剩余时间向上取整，到点后不再显示倒计时', () => {
     expect([1, 40_000, 59_001, 61_000, 12 * 60_000, 3_600_000, 2 * 3_600_000 + 1].map(ms => dispatchRemaining(1000 + ms, 1000))).toEqual(['1 秒', '40 秒', '1 分', '2 分', '12 分', '1 小时', '2 小时 1 分'])

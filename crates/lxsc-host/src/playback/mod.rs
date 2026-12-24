@@ -5,6 +5,8 @@ mod attempt;
 mod cache;
 mod delivery;
 mod plan;
+mod policy;
+mod race;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -65,7 +67,6 @@ pub(crate) const PREPARE_LIMIT: Duration = Duration::from_secs(30);
 pub(super) const NORMAL_LIMIT: Duration = Duration::from_secs(15);
 pub(super) const ATTEMPT_LIMIT: Duration = Duration::from_secs(8);
 pub(super) const CROSS_LIMIT: Duration = Duration::from_secs(5);
-pub(super) const QUALITY_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub(crate) struct PlaybackError(pub(crate) PluginError);

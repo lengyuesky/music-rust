@@ -1,6 +1,10 @@
 //! 音源×平台×动作的衰减评分、固定失败批次、分层断路与半开自愈。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +96,80 @@ pub(crate) struct Scheduler {
     probes: BTreeMap<Key, u64>,
     next_probe: u64,
     dirty: BTreeSet<String>,
+    // 负载和竞速落败的耗时下界只在本进程生效，不写入成功率和熔断历史。
+    live: BTreeMap<Key, Live>,
+}
+
+#[derive(Default)]
+struct Live {
+    active: Arc<AtomicUsize>,
+    last_start: i64,
+    lower_bound: Option<(i64, f64)>,
+}
+
+pub(super) struct LoadGuard(Arc<AtomicUsize>);
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Recent {
+    pub samples: usize,
+    pub successes: usize,
+    pub ewma_ms: u64,
+    pub p90_ms: u64,
+    pub last_start: i64,
+    pub active: usize,
+    pub full_quality: usize,
+}
+
+impl Recent {
+    pub fn reliable(&self) -> bool {
+        self.samples >= 8
+            && self.successes == self.samples
+            && self.full_quality == self.samples
+            && self.p90_ms > 0
+            && self.p90_ms <= 150
+            && self.ewma_ms <= 150
+            && self.active == 0
+    }
+
+    pub fn unstable(&self) -> bool {
+        self.samples >= 2 && self.successes * 2 <= self.samples
+    }
+
+    // 短期分量均以 0 为中性值。用长期分作先验，抑制极少量成功样本造成的抖动。
+    pub fn priority(&self, long: f64) -> f64 {
+        let ratio = |count: usize, total: usize| {
+            if total == 0 {
+                0.0
+            } else {
+                2.0 * count as f64 / total as f64 - 1.0
+            }
+        };
+        let speed = |ms: u64| {
+            if ms == 0 {
+                0.0
+            } else {
+                500.0 / (250.0 + ms as f64) - 1.0
+            }
+        };
+        let short = 0.35 * ratio(self.successes, self.samples)
+            + 0.30 * speed(self.ewma_ms)
+            + 0.15 * speed(self.p90_ms)
+            + 0.10 * ratio(self.full_quality, self.successes);
+        let weight = self.samples as f64 / (self.samples as f64 + 3.0);
+        let penalty = 0.10 * self.active as f64 / (1.0 + self.active as f64);
+        // 冷启动时也能让连续输掉竞速的慢源让位，但没有成功就不能获得速度加分。
+        let cold = if self.successes == 0 {
+            0.30 * speed(self.ewma_ms).min(0.0)
+        } else {
+            0.0
+        };
+        long * (1.0 - weight) + short * weight - penalty + cold
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -187,20 +265,6 @@ impl KeyState {
         self.quarantined = true;
         self.quarantine_steps = self.quarantine_steps.saturating_add(1).min(5);
     }
-
-    fn p50(&self) -> i64 {
-        let mut times: Vec<_> = self
-            .samples
-            .iter()
-            .filter(|s| s.weight > 0.0 && s.ms >= 0)
-            .map(|s| s.ms)
-            .collect();
-        times.sort_unstable();
-        times
-            .get(times.len().div_ceil(2).saturating_sub(1))
-            .copied()
-            .unwrap_or(0)
-    }
 }
 
 impl Scheduler {
@@ -223,6 +287,7 @@ impl Scheduler {
     }
 
     pub(crate) fn reset(&mut self, id: &str) {
+        self.live.retain(|(source, _, _), _| source != id);
         self.states.retain(|(source, _, _), _| source != id);
         self.probes.retain(|(source, _, _), _| source != id);
         self.dirty.insert(id.to_owned());
@@ -365,6 +430,12 @@ impl Scheduler {
             ms,
         };
         if outcome == Outcome::Success {
+            if let Some(live) = self
+                .live
+                .get_mut(&(id.into(), platform.into(), action.into()))
+            {
+                live.lower_bound = None;
+            }
             if half_open {
                 state.recovered_at = now;
             }
@@ -419,20 +490,85 @@ impl Scheduler {
         (state.score(now), state.health(now))
     }
 
-    pub(crate) fn hedge_delay(&mut self, id: &str, platform: &str, now: i64) -> i64 {
-        let Some(state) = self
-            .states
-            .get_mut(&(id.into(), platform.into(), "musicUrl".into()))
-        else {
-            return 400;
-        };
-        state.prune(now);
-        let p50 = state.p50();
-        if state.health(now) == HealthTier::Healthy && p50 > 0 {
-            p50.clamp(300, 800)
-        } else {
-            400
+    pub(super) fn start(&mut self, id: &str, platform: &str, now: i64) -> LoadGuard {
+        let live = self
+            .live
+            .entry((id.into(), platform.into(), "musicUrl".into()))
+            .or_default();
+        live.last_start = now;
+        live.active.fetch_add(1, Ordering::Relaxed);
+        LoadGuard(live.active.clone())
+    }
+
+    pub(super) fn outpaced(
+        &mut self,
+        id: &str,
+        platform: &str,
+        fingerprint: &str,
+        ms: u64,
+        now: i64,
+    ) {
+        if !self.current(id, fingerprint) {
+            return;
         }
+        let key = (id.into(), platform.into(), "musicUrl".into());
+        let recent = self.recent(id, platform, now);
+        // 只上调估计值，不能把提前取消当成一次快速成功。
+        if ms > recent.ewma_ms
+            && let Some(live) = self.live.get_mut(&key)
+        {
+            let estimate = if recent.ewma_ms == 0 {
+                ms as f64
+            } else {
+                0.7 * recent.ewma_ms as f64 + 0.3 * ms as f64
+            };
+            live.lower_bound = Some((now, estimate));
+        }
+    }
+
+    pub(super) fn recent(&self, id: &str, platform: &str, now: i64) -> Recent {
+        let key = (id.into(), platform.into(), "musicUrl".into());
+        let mut recent = Recent::default();
+        if let Some(state) = self.states.get(&key) {
+            let mut times = Vec::new();
+            let mut ewma = None;
+            let since = state.recovered_at.max(now.saturating_sub(30 * 60_000));
+            for sample in state
+                .samples
+                .iter()
+                .rev()
+                .take(12)
+                .rev()
+                .filter(|s| s.at >= since && s.at <= now)
+            {
+                recent.samples += 1;
+                recent.last_start = recent.last_start.max(sample.at);
+                if sample.weight > 0.0 {
+                    recent.successes += 1;
+                    recent.full_quality += usize::from(sample.weight >= 1.0);
+                    if sample.ms >= 0 {
+                        let ms = sample.ms.max(1) as u64;
+                        times.push(ms);
+                        ewma = Some(0.7 * ewma.unwrap_or(ms as f64) + 0.3 * ms as f64);
+                    }
+                }
+            }
+            if !times.is_empty() {
+                times.sort_unstable();
+                recent.p90_ms = times[(times.len() * 9).div_ceil(10) - 1];
+                recent.ewma_ms = ewma.unwrap_or_default().round() as u64;
+            }
+        }
+        if let Some(live) = self.live.get(&key) {
+            recent.active = live.active.load(Ordering::Relaxed);
+            recent.last_start = recent.last_start.max(live.last_start);
+            if let Some((at, bound)) = live.lower_bound
+                && (0..120_000).contains(&(now - at))
+            {
+                recent.ewma_ms = recent.ewma_ms.max(bound.round() as u64);
+            }
+        }
+        recent
     }
 
     pub(crate) fn snapshot(&mut self, id: &str, now: i64) -> Vec<ScheduleStatus> {
@@ -582,6 +718,86 @@ mod tests {
     }
 
     #[test]
+    fn 短期评分响应变慢与在途负载且重置不被旧请求干扰() {
+        let mut s = scheduler();
+        for _ in 0..12 {
+            s.record(
+                "src",
+                "tx",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                100,
+                1000,
+            );
+            s.record(
+                "src",
+                "wy",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                200,
+                1000,
+            );
+        }
+        let priority = |s: &mut Scheduler, platform: &str| {
+            let long = s.rank("src", platform, "musicUrl", 1001).0;
+            s.recent("src", platform, 1001).priority(long)
+        };
+        let good = priority(&mut s, "tx");
+        assert!(good > priority(&mut s, "wy"));
+        assert!(s.recent("src", "tx", 1001).reliable());
+        let guard = s.start("src", "tx", 1001);
+        assert!(priority(&mut s, "tx") < good);
+        assert!(!s.recent("src", "tx", 1001).reliable());
+        drop(guard);
+        assert_eq!(priority(&mut s, "tx"), good);
+        for _ in 0..3 {
+            s.record(
+                "src",
+                "tx",
+                "musicUrl",
+                "a",
+                Outcome::Success,
+                false,
+                1500,
+                1001,
+            );
+        }
+        assert!(priority(&mut s, "tx") < priority(&mut s, "wy"));
+        assert_eq!(s.recent("src", "tx", 1001).ewma_ms, 1020);
+        let old = s.start("src", "tx", 1001);
+        s.reset("src");
+        let _new = s.start("src", "tx", 1002);
+        drop(old);
+        assert_eq!(s.recent("src", "tx", 1002).active, 1);
+    }
+
+    #[test]
+    fn 竞速取消只临时提高耗时估计不改变成功率或熔断() {
+        let mut s = scheduler();
+        let _guard = s.start("src", "tx", 1000);
+        s.outpaced("src", "tx", "old", 2000, 1010);
+        assert_eq!(s.recent("src", "tx", 1010).ewma_ms, 0);
+        s.outpaced("src", "tx", "a", 850, 1850);
+        drop(_guard);
+        let recent = s.recent("src", "tx", 1850);
+        assert_eq!(recent.ewma_ms, 850);
+        assert!(recent.priority(0.0) < 0.0);
+        assert!(s.snapshot("src", 1850).is_empty());
+        assert_eq!(s.recent("src", "tx", 121_850).ewma_ms, 0);
+        record(&mut s, "tx", true, 122_000);
+        s.outpaced("src", "tx", "a", 10, 122_010);
+        assert_eq!(s.recent("src", "tx", 122_010).ewma_ms, 400);
+        s.outpaced("src", "tx", "a", 1400, 123_400);
+        assert_eq!(s.recent("src", "tx", 123_400).ewma_ms, 700);
+        let status = s.snapshot("src", 123_400).remove(0);
+        assert_eq!((status.samples, status.failed, status.p50_ms), (1, 0, 400));
+    }
+
+    #[test]
     fn 十二小时半衰期十分钟不失忆七天才过期() {
         let mut s = scheduler();
         let now = 1000;
@@ -650,8 +866,7 @@ mod tests {
             record(&mut s, "tx", false, now + (n + 2) * FAIL_GRACE);
         }
         assert!(s.rank("src", "tx", "musicUrl", now + 4 * FAIL_GRACE).0 < 0.7);
-        assert_eq!(s.hedge_delay("src", "kw", now), 800);
-        assert_eq!(s.hedge_delay("src", "wy", now), 400);
+        assert!(s.recent("src", "kw", now).p90_ms > s.recent("src", "wy", now).p90_ms);
     }
 
     #[test]

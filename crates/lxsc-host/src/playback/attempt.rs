@@ -80,6 +80,19 @@ impl Playback {
         key: &str,
         events: &TraceEvents,
     ) -> Attempt {
+        self.attempt_tracked(lane, quality, options, key, events, &Mutex::default())
+            .await
+    }
+
+    pub(super) async fn attempt_tracked(
+        &self,
+        lane: &Lane,
+        quality: Quality,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+        fetching: &Mutex<Option<Instant>>,
+    ) -> Attempt {
         let _permit = options.gate.acquire().await.map_err(|_| Miss {
             failure: Failure {
                 inconclusive: true,
@@ -92,7 +105,7 @@ impl Playback {
         })?;
         match tokio::time::timeout(
             ATTEMPT_LIMIT,
-            self.attempt_inner(lane, quality, options, key, events),
+            self.attempt_inner(lane, quality, options, key, events, fetching),
         )
         .await
         {
@@ -128,6 +141,7 @@ impl Playback {
         options: &Options,
         key: &str,
         events: &TraceEvents,
+        fetching: &Mutex<Option<Instant>>,
     ) -> Attempt {
         let started = Instant::now();
         let call = self
@@ -161,6 +175,8 @@ impl Playback {
             None,
             Duration::ZERO,
         );
+        // 排队、探测及写缓存期间不能当成取链卡顿取消。
+        *fetching.lock().unwrap() = Some(started);
         let result = if options.prefetch {
             self.0
                 .sources
@@ -172,6 +188,7 @@ impl Playback {
                 .music_url_for_attempt(&lane.candidate, &lane.track, quality, lane.original, &call)
                 .await
         };
+        *fetching.lock().unwrap() = None;
         events.event(
             "music_url",
             Some(&lane.candidate),

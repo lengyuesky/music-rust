@@ -1,24 +1,15 @@
 //! 源内降档、源间竞速、跨平台与最终顺序兜底；所有成功都经过同一媒体探测。
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Duration,
-};
+use std::{collections::VecDeque, time::Duration};
 
-use futures_util::{
-    future::BoxFuture,
-    stream::{FuturesUnordered, StreamExt},
-};
 use lxsc_proto::{ErrorCode, Quality, SourceRole, Track, source::SourceAction};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
-use super::{
-    CROSS_LIMIT, Options, Playback, PlaybackError, QUALITY_GRACE, Selected, work::TraceEvents,
-};
+use super::{CROSS_LIMIT, Options, Playback, PlaybackError, Selected, work::TraceEvents};
 use crate::{
     db::{PlaybackEvent, SourceView, now_ms},
     settings::SourceSelection,
-    sources::{Candidate, HealthTier, SchedulePause},
+    sources::{Candidate, SchedulePause},
 };
 
 #[derive(Clone)]
@@ -54,7 +45,7 @@ impl Failure {
             ..Default::default()
         }
     }
-    fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         self.had_candidate |= other.had_candidate;
         self.inconclusive |= other.inconclusive;
         self.timed_out |= other.timed_out;
@@ -87,27 +78,6 @@ pub(super) struct Miss {
 pub(super) type Attempt = Result<Selected, Miss>;
 pub(super) type Raced = Result<Selected, Failure>;
 
-/// 首波以及每次对冲最多新增的实例数；竞速与调度预览共用。
-pub(super) fn launch_batch(concurrency: usize) -> usize {
-    concurrency.min(2)
-}
-/// 按健康源历史 p50 的平均值决定多久没有结果就启动下一批。
-pub(super) fn hedge_delay<'a>(lanes: impl IntoIterator<Item = &'a Lane>) -> Duration {
-    let delays: Vec<_> = lanes
-        .into_iter()
-        .filter(|lane| lane.candidate.health == HealthTier::Healthy)
-        .map(|lane| lane.candidate.hedge_delay.as_millis() as u64)
-        .collect();
-    Duration::from_millis(if delays.is_empty() {
-        400
-    } else {
-        (delays.iter().sum::<u64>() / delays.len() as u64).clamp(300, 800)
-    })
-}
-/// 健康源在途时不让降级/半开源抢占首波；失败耗尽或对冲到期（explore）才探索。
-pub(super) fn holds_back(next: HealthTier, healthy_active: bool, explore: bool) -> bool {
-    !explore && healthy_active && next != HealthTier::Healthy
-}
 async fn within<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -> Option<T> {
     match deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
@@ -542,12 +512,18 @@ impl Playback {
         key: &str,
         failure: &Failure,
     ) {
-        if !options.prefetch
-            && !failure.inconclusive
-            && failure.had_candidate
-            && self.fingerprint() == options.fingerprint
+        if options.prefetch
+            || !failure.had_candidate
+            || failure.local
+            || self.fingerprint() != options.fingerprint
         {
-            let mut caches = self.0.caches.lock().unwrap();
+            return;
+        }
+        let mut caches = self.0.caches.lock().unwrap();
+        if failure.timed_out {
+            // 短期内反复超时也提前并行搜索，但不写确定性缺歌结论。
+            caches.home_timeout(options.platform_key(&track.platform), now_ms());
+        } else if !failure.inconclusive {
             caches.mark_failed(key.into(), quality.rank(), false, now_ms());
             caches.home_result(options.platform_key(&track.platform), false, now_ms());
         }
@@ -667,159 +643,6 @@ impl Playback {
                 .then_with(|| a.candidate.id.cmp(&b.candidate.id))
         });
         lanes
-    }
-
-    async fn race(
-        &self,
-        mut pending: VecDeque<Lane>,
-        options: &Options,
-        key: &str,
-        events: &TraceEvents,
-    ) -> Raced {
-        let mut failure = Failure::default();
-        let mut active: FuturesUnordered<BoxFuture<'_, (Lane, Quality, Attempt)>> =
-            FuturesUnordered::new();
-        let mut ranks = BTreeMap::new();
-        let mut best: Option<Selected> = None;
-        let mut grace = None;
-        let mut refresh = VecDeque::new();
-        let mut refreshed = false;
-        let concurrency = options.concurrency.max(1);
-        let initial_batch = launch_batch(concurrency);
-        let mut launch_budget = initial_batch;
-        let mut hedge_deadline = None;
-        let mut delay = Duration::from_millis(400);
-        let mut explore = false;
-        loop {
-            if active.is_empty() && best.is_none() && !pending.is_empty() {
-                launch_budget = initial_batch;
-                hedge_deadline = None;
-                explore = false;
-                delay = hedge_delay(&pending);
-            }
-            while best.is_none() && active.len() < concurrency && launch_budget > 0 {
-                let healthy_active = ranks
-                    .values()
-                    .any(|(_, health)| *health == HealthTier::Healthy);
-                if pending
-                    .front()
-                    .is_none_or(|lane| holds_back(lane.candidate.health, healthy_active, explore))
-                {
-                    break;
-                }
-                let mut lane = pending.pop_front().expect("队首车道刚刚确认存在");
-                failure.had_candidate = true;
-                if let Some(pause) = self.0.sources.pause(&lane.candidate, &lane.track.platform) {
-                    failure.merge(Failure::paused(pause));
-                    events.event(
-                        "source_paused",
-                        Some(&lane.candidate),
-                        Some(&lane.track.platform),
-                        lane.qualities.front().copied(),
-                        false,
-                        Some("paused"),
-                        Duration::ZERO,
-                    );
-                    continue;
-                }
-                let quality = lane.qualities.pop_front().expect("候选音质链非空");
-                let id = format!("{}:{}", lane.candidate.id, lane.track.host_id());
-                ranks.insert(id, (quality.rank(), lane.candidate.health));
-                launch_budget -= 1;
-                active.push(Box::pin(async move {
-                    let result = self.attempt(&lane, quality, options, key, events).await;
-                    (lane, quality, result)
-                }));
-            }
-            if let Some(selected) = &best
-                && (options.selection == SourceSelection::Speed
-                    || ranks
-                        .values()
-                        .all(|(rank, _)| *rank <= selected.quality.rank()))
-            {
-                return Ok(best.take().unwrap());
-            }
-            if active.is_empty() {
-                if let Some(selected) = best {
-                    return Ok(selected);
-                }
-                if !pending.is_empty() {
-                    continue;
-                }
-                if !refreshed && !refresh.is_empty() {
-                    pending = std::mem::take(&mut refresh);
-                    refreshed = true;
-                    continue;
-                }
-                return Err(failure);
-            }
-            let can_hedge = best.is_none() && active.len() < concurrency && !pending.is_empty();
-            if can_hedge {
-                hedge_deadline.get_or_insert_with(|| Instant::now() + delay);
-            } else {
-                hedge_deadline = None;
-            }
-            let value = if let Some(deadline) = grace {
-                tokio::select! {biased; value=active.next()=>value,()=sleep_until(deadline)=>return Ok(best.expect("音质等待窗口只有成功后才存在"))}
-            } else if let Some(deadline) = hedge_deadline {
-                tokio::select! {
-                    biased;
-                    value=active.next()=>value,
-                    ()=sleep_until(deadline)=>{
-                        launch_budget = initial_batch;
-                        explore = true;
-                        hedge_deadline = None;
-                        continue;
-                    }
-                }
-            } else {
-                active.next().await
-            };
-            let Some((lane, quality, result)) = value else {
-                continue;
-            };
-            ranks.remove(&format!("{}:{}", lane.candidate.id, lane.track.host_id()));
-            match result {
-                Ok(selected) => {
-                    let better = best
-                        .as_ref()
-                        .is_none_or(|old| selected.quality.rank() > old.quality.rank());
-                    if better {
-                        best = Some(selected);
-                    }
-                    grace.get_or_insert_with(|| Instant::now() + QUALITY_GRACE);
-                }
-                Err(miss) => {
-                    if let Some(error) = miss.fatal {
-                        // 本机缺解码器不是源失败，立即终止；保留已经验证过的结果则可交付。
-                        if let Some(selected) = best {
-                            return Ok(selected);
-                        }
-                        return Err(Failure {
-                            inconclusive: true,
-                            local: true,
-                            busy: error.0.code == ErrorCode::Busy,
-                            decoder_unavailable: error.0.reason.as_deref()
-                                == Some("decoder_unavailable"),
-                            ..failure
-                        });
-                    }
-                    failure.merge(miss.failure);
-                    launch_budget = launch_budget.saturating_add(1).min(initial_batch);
-                    hedge_deadline = None;
-                    if best.is_none() {
-                        if miss.refresh && !refreshed {
-                            let mut retry = lane.clone();
-                            retry.qualities = vec![quality].into();
-                            refresh.push_back(retry);
-                        }
-                        if !miss.stop && !lane.qualities.is_empty() {
-                            pending.push_back(lane);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     async fn fallback(

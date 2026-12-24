@@ -129,12 +129,12 @@ export function dispatchBatches(items: readonly DispatchPlanItem[]): DispatchBat
   })
   return batches
 }
-function secondsText(ms: number): string { return String(Number((ms / 1000).toFixed(1))) }
+function secondsText(ms: number): string { return String(ms / 1000) }
 export function dispatchBatchTitle(startMs: number | null): string {
   return startMs === null ? '等空位' : startMs <= 0 ? '立即' : `${secondsText(startMs)} 秒后`
 }
 export function dispatchBatchHint(startMs: number | null): string {
-  return startMs === null ? '同时请求的名额已满，前面有一个失败才会轮到' : startMs <= 0 ? '一开始就同时请求' : `前面的 ${secondsText(startMs)} 秒内还没拿到结果，就一起请求`
+  return startMs === null ? '等待前面的请求释放名额' : startMs <= 0 ? '首批请求' : `若前面的音源一直未返回地址，预计在 ${secondsText(startMs)} 秒后请求。前面失败时可提前补位`
 }
 /** 剩余时间向上取整；已经到点返回 null。 */
 export function dispatchRemaining(until: number | null, now: number): string | null {

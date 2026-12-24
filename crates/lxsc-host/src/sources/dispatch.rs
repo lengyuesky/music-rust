@@ -40,7 +40,7 @@ impl Sources {
                     role,
                     health: HealthTier::Healthy,
                     score: 0.0,
-                    hedge_delay: Duration::from_millis(400),
+                    recent: Default::default(),
                     capabilities: r.capabilities.clone(),
                     created_at: r.created_at,
                 };
@@ -55,10 +55,10 @@ impl Sources {
                 let (score, health) = scheduler.rank(&candidate.id, platform, action, now);
                 candidate.score = score;
                 candidate.health = health;
-                candidate.hedge_delay =
-                    Duration::from_millis(
-                        scheduler.hedge_delay(&candidate.id, platform, now) as u64
-                    );
+                if action == "musicUrl" {
+                    candidate.recent = scheduler.recent(&candidate.id, platform, now);
+                    candidate.score = candidate.recent.priority(score);
+                }
             }
         }
         // 旧 media 历史仍可读取，但播放评分只使用端到端 musicUrl。
@@ -106,22 +106,36 @@ impl Sources {
         platform: &str,
         action: &str,
     ) -> Result<ScheduleCallGuard, SchedulePause> {
-        let token = if candidate.role == SourceRole::Normal {
-            self.0
-                .scheduler
-                .lock()
-                .unwrap()
-                .acquire(&candidate.id, platform, action, now_ms())?
+        let (token, load) = if candidate.role == SourceRole::Normal {
+            let mut scheduler = self.0.scheduler.lock().unwrap();
+            let now = now_ms();
+            let token = scheduler.acquire(&candidate.id, platform, action, now)?;
+            let load =
+                (action == "musicUrl").then(|| scheduler.start(&candidate.id, platform, now));
+            (token, load)
         } else {
-            None
+            (None, None)
         };
         Ok(ScheduleCallGuard {
+            _load: load,
             sources: self.clone(),
             id: candidate.id.clone(),
             platform: platform.into(),
             action: action.into(),
             token,
         })
+    }
+
+    pub(crate) fn outpaced(&self, candidate: &Candidate, platform: &str, elapsed: Duration) {
+        if candidate.role == SourceRole::Normal && candidate.health == HealthTier::Healthy {
+            self.0.scheduler.lock().unwrap().outpaced(
+                &candidate.id,
+                platform,
+                &candidate.fingerprint,
+                elapsed.as_millis() as u64,
+                now_ms(),
+            );
+        }
     }
 
     #[cfg(test)]

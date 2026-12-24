@@ -47,7 +47,9 @@ src/
     tests.rs
   playback/
     mod.rs / admission.rs   共享播放准备、准入与退出控制
-    selection.rs / work.rs  normal 竞速、降档、换平台、fallback 与真实验证
+    selection.rs / work.rs  候选与降档、换平台、兜底、共享准备与预取等待
+    policy.rs / plan.rs     自适应首批、追加间隔、音质等待与只读调度预览
+    race.rs / attempt.rs    有界竞速、慢请求替换、单次取链与真实验证
     cache.rs / tickets.rs   配置代次、直链/结论缓存及一次性票据
     tests.rs
   media/

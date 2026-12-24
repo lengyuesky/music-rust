@@ -44,7 +44,14 @@ const plan = computed(() => platform.value ? plans.value.get(platform.value) ?? 
 const locked = computed(() => busy.value || retrySeconds.value > 0)
 const known = computed(() => new Map(props.plugins.flatMap(plugin => plugin.instances.map(instance => [instance.id, { plugin: plugin as DispatchPlugin, instance }] as const))))
 const others = computed(() => plan.value ? dispatchOthers(props.plugins, plan.value) : [])
-const strategy = computed(() => plan.value ? `${plan.value.selection === 'quality' ? '音质优先' : '速度优先'} · 最多同时请求 ${plan.value.concurrency} 个 · 按 ${qualityName(plan.value.quality)} 排序` : '')
+const strategy = computed(() => {
+  const current = plan.value
+  if (!current) return ''
+  const first = current.normal.filter(item => item.startMs === 0).length
+  const delay = first < current.concurrency && first < current.normal.length ? ` · ${current.hedgeMs} 毫秒后追加` : ''
+  const wave = first ? ` · 首批 ${first} 个${delay}` : ''
+  return `${current.selection === 'quality' ? '音质优先' : '速度优先'} · 最多同时请求 ${current.concurrency} 个${wave} · 按 ${qualityName(current.quality)} 排序`
+})
 
 interface Detail { label: string; value: string; ratio?: number }
 interface Tag {

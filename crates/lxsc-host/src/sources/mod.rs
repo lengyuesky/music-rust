@@ -252,7 +252,7 @@ pub(crate) struct Candidate {
     pub role: SourceRole,
     pub health: HealthTier,
     pub score: f64,
-    pub hedge_delay: Duration,
+    pub recent: schedule::Recent,
     pub capabilities: Vec<InstanceCapability>,
     pub created_at: i64,
 }
@@ -303,6 +303,7 @@ pub(crate) struct Sources(Arc<Services>);
 
 /// 占用覆盖取链、音质校验与探测；取消/本机失败也必须释放半开试探。
 pub(crate) struct ScheduleCallGuard {
+    _load: Option<schedule::LoadGuard>,
     sources: Sources,
     id: String,
     platform: String,

@@ -138,7 +138,8 @@ impl Playback {
         let _waiter = Waiter(flight.clone(), TraceEvents::default(), true);
         let mut result = flight.result.subscribe();
         // 外层共享任务的取消覆盖此等待，prepare 的总截止不会被额外延长。
-        tokio::time::timeout(Duration::from_secs(1), async {
+        let wait = self.prefetch_wait(track, quality, options.concurrency);
+        tokio::time::timeout(wait, async {
             loop {
                 if let Some((value, _)) = result.borrow_and_update().as_ref() {
                     break value.is_ok();

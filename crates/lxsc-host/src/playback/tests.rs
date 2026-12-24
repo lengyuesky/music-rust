@@ -937,7 +937,7 @@ async fn 严格下载时上游限流仍报_502_并暂停音源而非误报客户
 }
 
 #[tokio::test]
-async fn 音质等待最多一秒且取消高档在途调用不惩罚源() {
+async fn 音质等待冷启动最多半秒且取消高档在途调用不记失败() {
     let fixture = make_fixture(&[("high", SourceRole::Normal), ("low", SourceRole::Normal)]).await;
     let state = &fixture.state;
     fixture.mock.capabilities("high", &["wy"], &[Quality::Flac]);
@@ -975,8 +975,8 @@ async fn 音质等待最多一秒且取消高档在途调用不惩罚源() {
         .await
         .unwrap();
     assert_eq!(prepared.media.quality, Quality::K320);
-    assert!(started.elapsed() >= QUALITY_GRACE);
-    assert!(started.elapsed() < Duration::from_millis(1800));
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert!(started.elapsed() < Duration::from_millis(1200));
     state.playback.0.tasks.close();
     state.playback.0.tasks.wait().await;
     let high = state
@@ -2307,11 +2307,11 @@ async fn 调度预览与真实竞速的启动顺序和时间一致() {
     let plan = state.playback.dispatch_plan("wy", Some(Quality::K320));
     let order: Vec<_> = plan.normal.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(order, ["good-d", "good-a", "good-b", "good-c", "weak"]);
-    // 健康源的平均等待为 (350 + 400×3) / 4。
-    assert_eq!(plan.hedge_ms, 387);
+    // 有实例正在限流，缩减为每批一个，未积累首波数据时使用冷启动等待。
+    assert_eq!(plan.hedge_ms, 250);
     assert_eq!(
         plan.normal.iter().map(|s| s.start_ms).collect::<Vec<_>>(),
-        [Some(0), Some(0), Some(387), Some(387), None]
+        [Some(0), Some(250), Some(500), Some(750), None]
     );
     assert_eq!(plan.normal[0].success_rate, Some(1.0));
     assert_eq!(plan.normal[0].typical_ms, Some(350));
@@ -2526,7 +2526,7 @@ async fn probe_url_singleflight_survives_cancelled_waiter() {
         role: SourceRole::Normal,
         health: crate::sources::HealthTier::Healthy,
         score: 0.0,
-        hedge_delay: Duration::from_millis(400),
+        recent: Default::default(),
         capabilities: vec![],
         created_at: 1,
     };
@@ -3149,6 +3149,302 @@ async fn 半开完整播放同一实例平台仅单次在途且成功立即恢�
 }
 
 #[tokio::test]
+async fn 三路取链占满时替换慢源且取消不进入失败样本() {
+    let fixture =
+        make_fixture(&["first", "second", "third", "fourth"].map(|id| (id, SourceRole::Normal)))
+            .await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("wav").await, StatusCode::OK, HeaderMap::new()).await;
+    for id in ["first", "second", "third", "fourth"] {
+        let ms = if id == "fourth" { 5 } else { 3000 };
+        fixture.mock.plan(
+            id,
+            "a",
+            Quality::K320,
+            Plan::url(&server.url, Duration::from_millis(ms)),
+        );
+    }
+    let plan = state.playback.dispatch_plan("wy", Some(Quality::K320));
+    assert_eq!(
+        plan.normal.iter().map(|i| i.start_ms).collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(250), Some(500)]
+    );
+    let events = TraceEvents::default();
+    let options = attempt_options(state, 3);
+    let started = Instant::now();
+    let selected = state
+        .playback
+        .resolve(
+            track("wy", "a"),
+            Quality::K320,
+            options.clone(),
+            events.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.candidate.plugin_id, "fourth");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 3);
+    assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(options.gate.available_permits(), 3);
+    let log = events.snapshot();
+    let swaps: Vec<_> = log
+        .iter()
+        .filter(|e| e.stage == "source_replaced")
+        .collect();
+    assert_eq!(swaps.len(), 1);
+    assert!(swaps[0].elapsed_ms.unwrap() >= 500);
+    for name in ["first", "second", "third"] {
+        let source = source_candidate(state, name);
+        assert_eq!(source.recent.active, 0);
+        assert!(source.recent.ewma_ms > 0);
+        assert!(state.sources.schedule(&source.id).unwrap().is_empty());
+    }
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 多源一起变慢时保留最早在途的一路直到完整成功() {
+    let names = ["first", "second", "third", "fourth", "fifth"];
+    let fixture = make_fixture(&names.map(|id| (id, SourceRole::Normal))).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("wav").await, StatusCode::OK, HeaderMap::new()).await;
+    for name in names {
+        fixture.mock.plan(
+            name,
+            "a",
+            Quality::K320,
+            Plan::url(&server.url, Duration::from_millis(1150)),
+        );
+    }
+    let events = TraceEvents::default();
+    let selected = state
+        .playback
+        .resolve(
+            track("wy", "a"),
+            Quality::K320,
+            attempt_options(state, 2),
+            events.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.candidate.plugin_id, "second");
+    assert!(
+        events
+            .snapshot()
+            .iter()
+            .any(|e| e.stage == "source_replaced")
+    );
+    assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 2);
+    assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 替换后其余源失败仍能取回唯一有效的慢源且只重试一次() {
+    let fixture =
+        make_fixture(&["first", "second", "third"].map(|id| (id, SourceRole::Normal))).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("wav").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "first",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::from_millis(850)),
+    );
+    let mut failure = Plan::error(ErrorCode::Upstream);
+    failure.delay = Duration::from_millis(750);
+    fixture.mock.plan("second", "a", Quality::K320, failure);
+    fixture.mock.plan(
+        "third",
+        "a",
+        Quality::K320,
+        Plan::error(ErrorCode::Upstream),
+    );
+    let selected = state
+        .playback
+        .resolve(
+            track("wy", "a"),
+            Quality::K320,
+            attempt_options(state, 2),
+            TraceEvents::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.candidate.plugin_id, "first");
+    assert_eq!(
+        fixture
+            .mock
+            .calls()
+            .iter()
+            .map(|c| c.0.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third", "first"]
+    );
+    assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 2);
+    let status = state
+        .sources
+        .schedule(&selected.candidate.id)
+        .unwrap()
+        .remove(0);
+    assert_eq!((status.samples, status.failed), (1, 0));
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 稳定时单发且每二十次探索空闲新源预览不消耗次数() {
+    let fixture =
+        make_fixture(&["fast", "regular", "new"].map(|id| (id, SourceRole::Normal))).await;
+    let state = &fixture.state;
+    for (id, ms) in [("fast", 90), ("regular", 300)] {
+        let source = source_candidate(state, id);
+        for _ in 0..8 {
+            state.sources.report_media(&source, "wy", true, ms);
+        }
+    }
+    let song = track("wy", "a");
+    let lanes = || {
+        state.playback.lanes(
+            std::slice::from_ref(&song),
+            Quality::K320,
+            SourceSelection::Speed,
+            SourceRole::Normal,
+        )
+    };
+    for _ in 0..19 {
+        let mut pending = lanes();
+        let policy = state.playback.policy(&mut pending, 3, false, false);
+        assert_eq!(policy.initial, 1);
+        assert_eq!(pending[0].candidate.name, "fast");
+        assert_eq!(pending[1].candidate.name, "regular");
+        assert_eq!(policy.delay, Duration::from_millis(150));
+    }
+    for _ in 0..3 {
+        let plan = state.playback.dispatch_plan("wy", Some(Quality::K320));
+        assert_eq!(
+            plan.normal
+                .iter()
+                .map(|i| (i.name.as_str(), i.start_ms))
+                .collect::<Vec<_>>(),
+            [("fast", Some(0)), ("new", Some(0)), ("regular", Some(150))]
+        );
+    }
+    assert!(fixture.mock.calls().is_empty());
+    let mut pending = lanes();
+    assert_eq!(
+        state.playback.policy(&mut pending, 3, false, false).initial,
+        2
+    );
+    assert_eq!(pending[1].candidate.name, "new");
+    assert_eq!(
+        state.playback.policy(&mut lanes(), 3, false, false).initial,
+        1
+    );
+    let mut unstable = lanes();
+    for l in &mut unstable {
+        l.candidate.recent.successes = 0;
+        l.candidate.recent.samples = 3;
+    }
+    assert_eq!(
+        state.playback.policy(&mut unstable, 3, false, true).initial,
+        3
+    );
+    assert_eq!(
+        state.playback.policy(&mut unstable, 2, false, true).initial,
+        2
+    );
+    assert_eq!(
+        state.playback.policy(&mut unstable, 3, true, true).initial,
+        1
+    );
+    assert_eq!(
+        policy::quality_wait(Quality::K128, &unstable[0]),
+        Duration::from_millis(75)
+    );
+    assert_eq!(
+        policy::quality_wait(Quality::Flac, &pending[0]),
+        Duration::from_millis(150)
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+}
+
+#[tokio::test]
+async fn 实际首波更新预览与多源预取等待且不跨平台音质() {
+    let fixture =
+        make_fixture(&["first", "second", "other"].map(|id| (id, SourceRole::Normal))).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("wav").await, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "first",
+        "a",
+        Quality::K320,
+        Plan::url(&server.url, Duration::from_millis(5)),
+    );
+    for id in ["second", "other"] {
+        fixture.mock.plan(
+            id,
+            "a",
+            Quality::K320,
+            Plan::url(&server.url, Duration::from_secs(3)),
+        );
+    }
+    let song = track("wy", "a");
+    let options = attempt_options(state, 3);
+    // 放入一个已知耗时，确保实际三次成功后确实越过四次门槛，避免依赖机器解码速度。
+    state
+        .playback
+        .0
+        .caches
+        .lock()
+        .unwrap()
+        .waves
+        .entry(("wy".into(), Quality::K320))
+        .or_default()
+        .record(now_ms(), Duration::from_millis(370));
+    for _ in 0..3 {
+        let result = state
+            .playback
+            .resolve(
+                song.clone(),
+                Quality::K320,
+                options.clone(),
+                TraceEvents::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.candidate.plugin_id, "first");
+    }
+    let preview = |platform, quality| {
+        state
+            .playback
+            .dispatch_plan(platform, Some(quality))
+            .hedge_ms
+    };
+    assert_eq!(preview("tx", Quality::K320), 250);
+    assert_eq!(preview("wy", Quality::Flac), 250);
+    let delay = preview("wy", Quality::K320);
+    assert!((380..=500).contains(&delay));
+    assert_eq!(
+        state.playback.prefetch_wait(&song, Quality::K320, 3),
+        Duration::from_millis(delay)
+    );
+    assert_eq!(
+        state.playback.prefetch_wait(&song, Quality::K320, 1),
+        Duration::from_secs(1)
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
 async fn 阶梯对冲首波快命中不调用第三第四而慢或失败自动补位() {
     for mode in ["fast", "slow", "failed"] {
         let fixture = make_fixture(&[
@@ -3234,13 +3530,10 @@ async fn 阶梯对冲首波快命中不调用第三第四而慢或失败自动�
             assert_eq!(selected.candidate.plugin_id, "third");
             assert!(calls.iter().any(|(plugin, _, _)| plugin == "third"));
             if mode == "slow" {
-                assert!(elapsed >= Duration::from_millis(300));
+                assert!(elapsed >= Duration::from_millis(250));
                 assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 4);
             } else {
-                assert!(
-                    elapsed < Duration::from_millis(350),
-                    "失败应立即补位而不是等待400ms对冲"
-                );
+                assert!(elapsed < Duration::from_millis(350), "失败应立即补位");
                 assert!(!calls.iter().any(|(plugin, _, _)| plugin == "fourth"));
             }
         }
