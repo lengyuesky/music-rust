@@ -306,7 +306,7 @@ impl Playback {
         let mut hash = Sha256::new();
         hash.update(self.0.sources.cache_key());
         hash.update(format!(
-            "v1:{:?}:{}:{}:{:?}:{}",
+            "v2:{:?}:{}:{}:{:?}:{}",
             values.source_selection,
             values.source_concurrency,
             values.url_cache_ttl,

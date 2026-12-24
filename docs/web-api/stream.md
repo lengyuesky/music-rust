@@ -31,6 +31,8 @@
 - **HEAD**：与对应资源使用相同选择及验证，默认代理取得真实响应头后关闭上游，正文为空。全局 `streamMode=force_redirect` 仍可强制跳转。
 - **416**：范围非法、资源身份或续传响应不匹配；不会把上游错误页面当音频输出。客户端应重新下载整份文件。
 
+音源返回酷我（`*.kuwo.cn` 单级子域名）和 QQ 音乐（`*.stream.qqmusic.qq.com`、`aqqmusic.tc.qq.com`）的 `http://` 直链时，宿主先用同一地址的 `https://` 做真实探测，通过后验证、缓存和交付的都是 https 地址；只有 https 连接失败或超时才退回原来的 http。其他域名保持音源给出的协议。
+
 非 force_redirect 时，全局 proxy、客户端 delivery=proxy、HEAD、可信 HTTPS 客户端访问 HTTP 直链均采用代理。force_redirect 优先于上述偏好；客户端无法用查询参数绕过该全局策略。
 
 代理保留媒体头白名单：Content-Type、Content-Length、Content-Range、Accept-Ranges、ETag、Last-Modified；带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。download 使用 `attachment`，ASCII 备用文件名与 RFC 5987 UTF-8 `filename*`；文件扩展名来自真实解码格式，不相信源 URL 后缀。

@@ -17,6 +17,42 @@ use crate::{
     sources::Candidate,
 };
 
+/// 音源脚本常把 CDN 直链从 https 改写成 http；已确认证书有效的域名改回 https。
+/// 多级子域名（如 `x.sycdn.kuwo.cn`）不在通配证书内，保持原样。
+fn secure_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "http" || parsed.port().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let supported = host == "aqqmusic.tc.qq.com"
+        || [".kuwo.cn", ".stream.qqmusic.qq.com"].iter().any(|suffix| {
+            host.strip_suffix(suffix)
+                .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+        });
+    // 只换协议，不重新序列化，避免改动签名地址的编码。
+    let (scheme, rest) = url.split_at_checked(4)?;
+    (supported && scheme.eq_ignore_ascii_case("http")).then(|| format!("https{rest}"))
+}
+
+/// 优先验证 https；只有连接失败或超时才退回原地址，签名失效等结论与协议无关。
+async fn probe_preferring_https<T, F>(
+    url: String,
+    probe: impl Fn(String) -> F,
+) -> (String, Result<T, ProbeError>)
+where
+    F: Future<Output = Result<T, ProbeError>>,
+{
+    if let Some(secure) = secure_url(&url) {
+        let result = probe(secure.clone()).await;
+        if !matches!(result, Err(ProbeError::Network | ProbeError::Timeout)) {
+            return (secure, result);
+        }
+    }
+    let result = probe(url.clone()).await;
+    (url, result)
+}
+
 struct ProbeFlightGuard {
     caches: Arc<Mutex<super::cache::Caches>>,
     key: String,
@@ -200,9 +236,9 @@ impl Playback {
             });
         }
         let created_at = self.next_serial();
-        let media = self
-            .probe_url(
-                &response.url,
+        let (url, media) = probe_preferring_https(response.url, |url| async move {
+            self.probe_url(
+                &url,
                 &lane.candidate,
                 &lane.track,
                 actual,
@@ -210,7 +246,9 @@ impl Playback {
                 events,
                 false,
             )
-            .await;
+            .await
+        })
+        .await;
         // 只有新取链的端到端结果记分：网络/超时同样罚源，本机故障和预取不记。
         if !options.prefetch
             && media
@@ -221,7 +259,7 @@ impl Playback {
             let ok = media.is_ok();
             let feedback_key = format!(
                 "{}:{created_at}:{}:{}",
-                options.fingerprint, lane.candidate.id, response.url
+                options.fingerprint, lane.candidate.id, url
             );
             if self.0.caches.lock().unwrap().feedback(feedback_key, ok) {
                 self.0.sources.report_playback(
@@ -259,7 +297,7 @@ impl Playback {
         let selected = Selected {
             track: lane.track.clone(),
             candidate: lane.candidate.clone(),
-            url: response.url,
+            url,
             quality: actual,
             media,
             cached: false,
@@ -499,5 +537,80 @@ impl Playback {
                 tracing::warn!(%error,"播放直链缓存写入失败");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 只把证书有效的域名改成_https_且不动签名参数() {
+        for (url, expected) in [
+            (
+                "http://car-er.kuwo.cn/a%2Fb/1.flac?sign=x%3D&t=1",
+                Some("https://car-er.kuwo.cn/a%2Fb/1.flac?sign=x%3D&t=1"),
+            ),
+            (
+                "HTTP://ws.stream.qqmusic.qq.com/F000.flac?vkey=1",
+                Some("https://ws.stream.qqmusic.qq.com/F000.flac?vkey=1"),
+            ),
+            (
+                "http://aqqmusic.tc.qq.com/F000.flac",
+                Some("https://aqqmusic.tc.qq.com/F000.flac"),
+            ),
+            ("https://car-er.kuwo.cn/1.flac", None),
+            ("http://car-er.kuwo.cn:8080/1.flac", None),
+            ("http://other.web.nf01.sycdn.kuwo.cn/1.flac", None),
+            ("http://kuwo.cn/1.flac", None),
+            ("http://car-er.kuwo.cn.example/1.flac", None),
+            ("http://evilkuwo.cn/1.flac", None),
+            ("http://127.0.0.1/1.flac", None),
+            ("不是地址", None),
+        ] {
+            assert_eq!(secure_url(url).as_deref(), expected, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn https_连不上才退回_http_其他结论直接采用() {
+        const HTTP: &str = "http://car-er.kuwo.cn/1.flac";
+        const HTTPS: &str = "https://car-er.kuwo.cn/1.flac";
+        let expired = ProbeError::Status {
+            status: 403,
+            retry_ms: 0,
+        };
+        for (secure, chosen, calls) in [
+            (Ok(()), HTTPS, 1),
+            (Err(ProbeError::Network), HTTP, 2),
+            (Err(ProbeError::Timeout), HTTP, 2),
+            (Err(expired), HTTPS, 1),
+            (Err(ProbeError::InvalidAudio), HTTPS, 1),
+            (Err(ProbeError::Busy), HTTPS, 1),
+        ] {
+            let tried = Mutex::new(Vec::new());
+            let (url, result) = probe_preferring_https(HTTP.into(), |url| {
+                let result = if url == HTTPS { secure.clone() } else { Ok(()) };
+                tried.lock().unwrap().push(url);
+                std::future::ready(result)
+            })
+            .await;
+            assert_eq!(url, chosen, "{secure:?}");
+            assert_eq!(result, if calls == 2 { Ok(()) } else { secure });
+            assert_eq!(*tried.lock().unwrap(), [HTTPS, HTTP][..calls]);
+        }
+    }
+
+    #[tokio::test]
+    async fn 未列入的域名只验证原地址() {
+        let tried = Mutex::new(Vec::new());
+        let (url, result) = probe_preferring_https("http://cdn.example/1".into(), |url| {
+            tried.lock().unwrap().push(url);
+            std::future::ready(Err::<(), _>(ProbeError::Network))
+        })
+        .await;
+        assert_eq!(url, "http://cdn.example/1");
+        assert_eq!(result, Err(ProbeError::Network));
+        assert_eq!(*tried.lock().unwrap(), ["http://cdn.example/1"]);
     }
 }
