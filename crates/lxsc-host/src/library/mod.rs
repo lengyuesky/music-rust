@@ -14,7 +14,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
 use lxsc_proto::{ErrorCode, Page, PluginError, Track, host::*};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -127,6 +127,15 @@ pub(crate) struct PlaylistHistory {
     pub(crate) count: u64,
     pub(crate) revision: u64,
     pub(crate) track_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TrackReplacement {
+    position: usize,
+    expected_revision: u64,
+    expected_track_id: String,
+    track_id: String,
 }
 
 #[derive(Clone)]
@@ -316,6 +325,45 @@ impl Library {
         }
         check_count(&input.track_ids)?;
         let prepared = self.0.catalog.prepare_tracks(&input.track_ids).await?;
+        self.0
+            .db
+            .library_replace(input, prepared)
+            .await
+            .map_err(LibraryError::database)
+    }
+    pub(crate) async fn replace_track(
+        &self,
+        user_id: i64,
+        id: String,
+        change: TrackReplacement,
+    ) -> Result<Playlist> {
+        let current = self.editable(user_id, &id).await?;
+        if change.expected_revision != current.revision {
+            return Err(LibraryError::conflict());
+        }
+        let mut track_ids = current.track_ids.unwrap_or_default();
+        let slot = track_ids
+            .get_mut(change.position)
+            .ok_or_else(|| LibraryError::bad_request("曲目位置超出歌单范围"))?;
+        if *slot != change.expected_track_id {
+            return Err(LibraryError::conflict());
+        }
+        if *slot == change.track_id {
+            return Err(LibraryError::bad_request("请选择另一首歌曲"));
+        }
+        // 只预检新增的引用。其余位置来自同一份歌单快照，写事务会复核权限和有序列表版本。
+        *slot = change.track_id;
+        let prepared = self
+            .0
+            .catalog
+            .prepare_tracks(std::slice::from_ref(slot))
+            .await?;
+        let input = PlaylistsTracksReplaceRequest {
+            user_id,
+            id,
+            track_ids,
+            expected_revision: Some(current.revision),
+        };
         self.0
             .db
             .library_replace(input, prepared)

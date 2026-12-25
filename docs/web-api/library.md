@@ -124,6 +124,18 @@
 
 所有者/管理员访问。`trackIds` 必填，可为空、可重复，最多 2000 个位置。`expectedRevision` 可省略或为 null；指定时在写事务内比较，过期返回 `409 conflict`，不部分落库。返回 `{ "playlist": Playlist }`，其中 `revision` 是当前版本。
 
+### PATCH `/library/playlists/{id}/tracks`
+
+歌单所有者或管理员可以更换指定位置的歌曲。网页默认用原歌名搜索全部已启用的平台，用户可以输入新歌名或按平台筛选。新歌可以来自原平台或其他平台。
+
+```json
+{ "position": 2, "expectedRevision": 123456789, "expectedTrackId": "tr-wy-123", "trackId": "tr-tx-456" }
+```
+
+四个字段均必填。`position` 从 0 开始，按原始 `trackIds` 数组定位。歌单版本或该位置的原曲 ID 已变化时返回 `409 conflict`，位置越界或新旧曲目 ID 相同时返回 `400 bad_request`。只预检新曲目的元数据，找不到时返回 `404 not_found`。
+
+写事务复核权限和版本，保存原歌单历史并只替换指定位置。其他重复项保留，目标曲目已经在歌单中也允许替换。返回 `{ "playlist": Playlist }` 摘要。下次从歌单播放时使用新的曲目 ID。现有播放队列、收藏和评分仍关联各自原来的曲目 ID。
+
 ### POST `/library/playlists/{id}/tracks/add`
 
 ```json

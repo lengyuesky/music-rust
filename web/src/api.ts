@@ -106,7 +106,7 @@ export async function* parseNdjson<T>(stream: ReadableStream<Uint8Array>, signal
     await reader.cancel().catch(() => undefined); reader.releaseLock()
   }
 }
-export async function searchStream<T>(kind: 'tracks' | 'artists' | 'albums', body: { query: string; platforms: string[]; page: number; limit: number }, onLine: (line: SearchLine<T>) => void, signal?: AbortSignal): Promise<void> {
+export async function searchStream<T>(kind: 'tracks' | 'artists' | 'albums', body: { query: string; platforms?: string[]; page: number; limit: number }, onLine: (line: SearchLine<T>) => void, signal?: AbortSignal): Promise<void> {
   const response = await send(`/catalog/search/${kind}`, { method: 'POST', body: { ...body, stream: true }, signal }, 'application/x-ndjson')
   if (!response.body || !response.headers.get('Content-Type')?.includes('application/x-ndjson')) throw new ApiError({ code: 'invalid_response', message: '服务器未返回 NDJSON 搜索流' })
   for await (const line of parseNdjson<T>(response.body, signal)) onLine(line)

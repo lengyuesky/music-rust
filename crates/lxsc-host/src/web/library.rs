@@ -18,7 +18,7 @@ use crate::{
     db::PlaylistListScope,
     library::{
         ImportRequest, ImportResult, LibraryError, PlaylistHistory, Subscription,
-        SubscriptionInput, SyncResult,
+        SubscriptionInput, SyncResult, TrackReplacement,
     },
 };
 
@@ -60,7 +60,7 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route(
             "/library/playlists/{id}/tracks",
-            get(playlist_tracks).put(replace),
+            get(playlist_tracks).put(replace).patch(replace_track),
         )
         .route("/library/playlists/{id}/tracks/add", post(add))
         .route("/library/playlists/{id}/tracks/remove", post(remove))
@@ -394,6 +394,19 @@ async fn replace(
             .await?,
     }))
 }
+async fn replace_track(
+    State(state): State<AppState>,
+    LoggedInUser(user): LoggedInUser,
+    path: Result<Path<String>, PathRejection>,
+    WebJson(change): WebJson<TrackReplacement>,
+) -> Result<Json<PlaylistResponse>, WebError> {
+    Ok(Json(PlaylistResponse {
+        playlist: state
+            .library
+            .replace_track(user.id, id(path)?, change)
+            .await?,
+    }))
+}
 async fn add(
     State(state): State<AppState>,
     LoggedInUser(user): LoggedInUser,
@@ -650,14 +663,14 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt as _;
 
-    async fn setup() -> (tempfile::TempDir, axum::Router) {
+    async fn setup() -> (tempfile::TempDir, axum::Router, crate::db::Db) {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::AppState::for_test(dir.path()).await;
-        let tracks = ["1", "2"]
+        let tracks = [("fx", "1"), ("fx", "2"), ("fy", "1"), ("fy", "2")]
             .into_iter()
-            .map(|key| Track {
-                id: Some(format!("tr-fx-{key}")),
-                platform: "fx".into(),
+            .map(|(platform, key)| Track {
+                id: Some(format!("tr-{platform}-{key}")),
+                platform: platform.into(),
                 key: key.into(),
                 name: format!("track-{key}"),
                 artists: vec![TrackArtist {
@@ -671,12 +684,11 @@ mod tests {
                 extra: Some(json!({"source":"test"})),
             })
             .collect();
-        state
-            .db
-            .cache_catalog_tracks(tracks, crate::db::now_ms())
+        let db = state.db.clone();
+        db.cache_catalog_tracks(tracks, crate::db::now_ms())
             .await
             .unwrap();
-        (dir, crate::router::router(state))
+        (dir, crate::router::router(state), db)
     }
     async fn call(
         app: &axum::Router,
@@ -746,7 +758,7 @@ mod tests {
     }
     #[tokio::test]
     async fn queue_position_and_stars_contains_routes() {
-        let (_dir, app) = setup().await;
+        let (_dir, app, _) = setup().await;
         let position = json!({"currentId":"tr-fx-1","positionMs":100,"changedBy":"web"});
         assert_eq!(
             call(
@@ -882,8 +894,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn patch_playlist_track_switches_only_the_selected_occurrence() {
+        let (_dir, app, db) = setup().await;
+        let owner = login(&app).await;
+        let (status, _) = call(
+            &app,
+            Method::POST,
+            "/web/api/users",
+            Some(&owner),
+            Some(json!({"name":"alice","password":"alice-password-1","isAdmin":false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let reader = login_as(&app, "alice", "alice-password-1").await;
+        let original = json!(["tr-fx-1", "tr-fx-2", "tr-fx-1", "tr-fx-1"]);
+        let (status, created) = call(
+            &app,
+            Method::POST,
+            "/web/api/library/playlists",
+            Some(&owner),
+            Some(json!({"name":"重复曲目","public":true,"trackIds":original})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let id = created["playlist"]["id"].as_str().unwrap();
+        let revision = created["playlist"]["revision"].as_u64().unwrap();
+        let playlist = format!("/web/api/library/playlists/{id}");
+        let tracks = format!("{playlist}/tracks");
+        let patch = async |cookie: &str, body: Value| {
+            call(&app, Method::PATCH, &tracks, Some(cookie), Some(body)).await
+        };
+        let mut request = json!({"position":2,"expectedTrackId":"tr-fx-1","trackId":"tr-fy-1"});
+        assert_eq!(
+            patch(&owner, request.clone()).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        request["expectedRevision"] = json!(revision);
+        assert_eq!(
+            patch(&reader, request.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        for (field, value, expected) in [
+            (
+                "expectedRevision",
+                json!(revision ^ 1),
+                StatusCode::CONFLICT,
+            ),
+            ("expectedTrackId", json!("tr-fx-2"), StatusCode::CONFLICT),
+            ("position", json!(4), StatusCode::BAD_REQUEST),
+            ("trackId", json!("tr-fx-1"), StatusCode::BAD_REQUEST),
+            ("trackId", json!("tr-fy-404"), StatusCode::NOT_FOUND),
+        ] {
+            let mut invalid = request.clone();
+            invalid[field] = value;
+            let (status, response) = patch(&owner, invalid).await;
+            assert_eq!(status, expected, "{field}: {response}");
+        }
+
+        // 其他位置缺少元数据时，仍应只把新曲目从一小时缓存写入长期曲库。
+        db.main_write_tx(|tx| {
+            tx.execute("DELETE FROM catalog_track_cache WHERE id='tr-fx-2'", [])?;
+            tx.execute("DELETE FROM tracks WHERE id='tr-fx-2'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let (status, changed) = patch(&owner, request).await;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        let summary = &changed["playlist"];
+        assert_eq!(summary["trackCount"], 4);
+        assert_eq!(summary["durationMs"], 3000);
+        assert!(summary.get("trackIds").is_none());
+        assert_ne!(summary["revision"], revision);
+
+        let same_platform = json!({
+            "position": 2,
+            "expectedRevision": summary["revision"],
+            "expectedTrackId": "tr-fy-1",
+            "trackId": "tr-fy-2"
+        });
+        let (status, replaced) = patch(&owner, same_platform).await;
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        assert_ne!(replaced["playlist"]["revision"], summary["revision"]);
+        let (status, detail) = call(&app, Method::GET, &playlist, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            detail["playlist"]["revision"],
+            replaced["playlist"]["revision"]
+        );
+        assert_eq!(
+            detail["playlist"]["trackIds"],
+            json!(["tr-fx-1", "tr-fx-2", "tr-fy-2", "tr-fx-1"])
+        );
+        let (status, history) = call(
+            &app,
+            Method::GET,
+            &format!("{playlist}/history"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(history["total"], 2);
+        assert_eq!(history["items"][0]["revision"], summary["revision"]);
+        assert_eq!(
+            history["items"][0]["trackIds"],
+            json!(["tr-fx-1", "tr-fx-2", "tr-fy-1", "tr-fx-1"])
+        );
+        assert_eq!(history["items"][1]["revision"], revision);
+        assert_eq!(history["items"][1]["trackIds"], original);
+    }
+
+    #[tokio::test]
     async fn admin_can_list_filter_create_and_edit_other_users_playlists() {
-        let (_dir, app) = setup().await;
+        let (_dir, app, _) = setup().await;
         let admin_cookie = login(&app).await;
 
         let (status, created_user) = call(
