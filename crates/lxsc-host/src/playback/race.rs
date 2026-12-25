@@ -14,7 +14,7 @@ use tokio::time::{Instant, sleep_until};
 use super::{
     Options, Playback, Selected,
     policy::{Policy, holds_back, quality_wait},
-    selection::{Attempt, Failure, Lane, Raced},
+    selection::{Attempt, CrossHedge, Failure, Lane, Raced},
     work::TraceEvents,
 };
 use crate::{
@@ -50,14 +50,16 @@ impl Running<'_> {
         self.fetching.lock().unwrap().map(|start| start.elapsed())
     }
 
-    fn replace_at(&self, policy: &Policy, earliest: Instant) -> Option<Instant> {
-        if self.lane.candidate.health != HealthTier::Healthy {
-            return None;
-        }
+    fn stall_at(&self, policy: &Policy) -> Option<Instant> {
         let started = *self.fetching.lock().unwrap();
         // 刚加入的 future 尚未轮询，先预约一次唤醒。到期再核实实际取链起点。
-        let deadline = (started.unwrap_or(self.launched) + policy.stall(&self.lane)).max(earliest);
+        let deadline = started.unwrap_or(self.launched) + policy.stall(&self.lane);
         (started.is_some() || deadline > Instant::now()).then_some(deadline)
+    }
+
+    fn stalled(&self, policy: &Policy) -> bool {
+        self.elapsed()
+            .is_some_and(|elapsed| elapsed >= policy.stall(&self.lane))
     }
 }
 
@@ -68,6 +70,7 @@ impl Playback {
         options: &Options,
         key: &str,
         events: &TraceEvents,
+        mut cross: Option<&mut CrossHedge<'_>>,
     ) -> Raced {
         let mut failure = Failure::default();
         let mut throttled = false;
@@ -109,6 +112,8 @@ impl Playback {
         let mut explore = false;
         let started = Instant::now();
         let mut replace_after = started;
+        let mut watch_stalls = cross.is_some();
+        let mut searching = false;
         loop {
             while best.is_none() && active.len() < concurrency && budget > 0 {
                 let healthy = active
@@ -151,6 +156,11 @@ impl Playback {
                 }
                 // 更好的成功可以缩短剩余等待，不能重启音质窗口。
                 let until = Instant::now() + wait.unwrap();
+                // 主力预算到期前优先交付已验证的低档，避免转入兜底时丢弃它。
+                let until = cross
+                    .as_ref()
+                    .and_then(|c| c.deadline)
+                    .map_or(until, |at| at.min(until));
                 grace = Some(grace.map_or(until, |old: Instant| old.min(until)));
             }
             if active.is_empty() {
@@ -177,6 +187,15 @@ impl Playback {
             } else {
                 hedge = None;
             }
+            let stall = if watch_stalls && best.is_none() {
+                if cross.as_ref().is_some_and(|c| c.immediate) {
+                    Some(started)
+                } else {
+                    active.iter().filter_map(|r| r.stall_at(&policy)).min()
+                }
+            } else {
+                None
+            };
             // 不撤销唯一在途请求，不让降级、重试或同源降档挤掉健康源。
             let replace = if can_expand
                 && !retrying
@@ -184,33 +203,64 @@ impl Playback {
                 && active.len() == concurrency
                 && pending.front().is_some_and(|l| {
                     l.candidate.health == HealthTier::Healthy
-                        && active.iter().all(|r| r.lane.candidate.id != l.candidate.id)
+                        && active.iter().all(|r| {
+                            r.lane.candidate.id != l.candidate.id
+                                || r.lane.track.platform != l.track.platform
+                        })
                 }) {
                 active
                     .iter()
                     .enumerate()
                     // 一次替换后保留仍在途的最早一路，避免整体变慢时不断撤销即将完成的请求。
                     .skip(usize::from(!deferred.is_empty()))
-                    .filter_map(|(i, r)| r.replace_at(&policy, replace_after).map(|at| (at, i)))
+                    .filter(|(_, r)| r.lane.candidate.health == HealthTier::Healthy)
+                    .filter_map(|(i, r)| r.stall_at(&policy).map(|at| (at.max(replace_after), i)))
                     .min()
             } else {
                 None
             };
-            let deadline = grace.or(hedge).or(replace.map(|(at, _)| at));
-            let completed = if let Some(at) = deadline {
-                tokio::select! {
-                    biased;
-                    result = next(&mut active) => Some(result),
-                    () = sleep_until(at) => None,
+            let deadline = [grace, hedge, replace.map(|(at, _)| at), stall]
+                .into_iter()
+                .flatten()
+                .min();
+            let completed = tokio::select! {
+                biased;
+                result = next(&mut active) => Some(result),
+                lane = async { cross.as_mut()?.early_lane(&self.0.sources, options.selection).await }, if searching && best.is_none() => {
+                    searching = false;
+                    if let Some(lane) = lane {
+                        // 与原平台使用同一组在途请求、慢源替换、重试和音质等待窗口。
+                        pending.push_front(lane);
+                        budget = 1;
+                    }
+                    continue;
                 }
-            } else {
-                Some(next(&mut active).await)
+                () = async { sleep_until(deadline.unwrap()).await }, if deadline.is_some() => None,
             };
             let Some((index, result)) = completed else {
                 if best.is_some() {
                     break;
                 }
-                if let Some((_, index)) = replace {
+                if let Some(cross) = &cross
+                    && watch_stalls
+                    && (cross.immediate || active.iter().any(|r| r.stalled(&policy)))
+                {
+                    watch_stalls = false;
+                    searching = true;
+                    events.event(
+                        "cross_hedge",
+                        None,
+                        Some(&cross.track.platform),
+                        Some(cross.quality),
+                        false,
+                        None,
+                        started.elapsed(),
+                    );
+                    continue;
+                }
+                if let Some((at, index)) = replace
+                    && at <= Instant::now()
+                {
                     // 排队期间可能刚进入限流，跳过暂停项再决定是否需要腾出名额。
                     if check_pause(&pending[0], &mut failure).is_some() {
                         pending.pop_front();
@@ -242,7 +292,7 @@ impl Playback {
                         budget = 1;
                         replace_after = Instant::now() + policy.delay;
                     }
-                } else {
+                } else if hedge.is_some_and(|at| at <= Instant::now()) {
                     budget = policy.batch;
                     explore = true;
                     hedge = None;
@@ -286,15 +336,32 @@ impl Playback {
                             ..failure
                         });
                     }
-                    failure.merge(miss.failure);
                     budget = (budget + 1).min(policy.batch);
-                    if best.is_none() {
-                        if miss.refresh && !refreshed {
-                            let mut retry = lane.clone();
-                            retry.qualities = vec![quality].into();
-                            refresh.push_back(retry);
+                    if best.is_some() {
+                        continue;
+                    }
+                    if miss.refresh && !refreshed {
+                        let mut retry = lane.clone();
+                        retry.qualities = vec![quality].into();
+                        refresh.push_back(retry);
+                    }
+                    let can_downgrade = !miss.stop && !lane.qualities.is_empty();
+                    if let Some(other) = cross
+                        .as_mut()
+                        .filter(|c| c.track.platform != lane.track.platform)
+                    {
+                        other.failure.merge(miss.failure);
+                        if can_downgrade {
+                            other.defer_lower(lane);
                         }
-                        if !miss.stop && !lane.qualities.is_empty() {
+                        // 提前尝试失败时，把空位还给被替换的原平台请求。
+                        if pending.is_empty() && !deferred.is_empty() {
+                            pending = std::mem::take(&mut deferred);
+                            retrying = true;
+                        }
+                    } else {
+                        failure.merge(miss.failure);
+                        if can_downgrade {
                             pending.push_back(lane);
                         }
                     }

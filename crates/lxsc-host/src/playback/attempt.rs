@@ -211,6 +211,8 @@ impl Playback {
                         inconclusive: matches!(
                             error.0.code,
                             ErrorCode::Timeout
+                                | ErrorCode::RateLimited
+                                | ErrorCode::Upstream
                                 | ErrorCode::Busy
                                 | ErrorCode::Unavailable
                                 | ErrorCode::Conflict

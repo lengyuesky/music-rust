@@ -69,6 +69,10 @@ impl ProbeError {
                 | Self::Busy
                 | Self::Network
                 | Self::PrivateAddress
+                | Self::Status {
+                    status: 408 | 429 | 500..=599,
+                    ..
+                }
         )
     }
     pub(crate) fn expired(&self) -> bool {

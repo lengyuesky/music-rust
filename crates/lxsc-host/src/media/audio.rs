@@ -16,7 +16,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use lxsc_outbound::{Bytes, ResponseBody};
 use lxsc_proto::{ErrorCode, host::MediaDelivery};
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 
 use super::{
     DeliveryRequest,
@@ -217,6 +217,8 @@ async fn deliver_ticket(
         service: state.playback.clone(),
         selected: ticket.selected,
         log: ticket.log,
+        request_started: ticket.request_started,
+        first_frame_log: None,
         permit: ticket.permit.map(Arc::new),
         expected,
         received: 0,
@@ -274,6 +276,8 @@ struct AudioBody {
     service: Playback,
     selected: Selected,
     log: Option<crate::db::PlaybackLog>,
+    request_started: Instant,
+    first_frame_log: Option<JoinHandle<()>>,
     permit: Option<Arc<AdmissionPermit>>,
     expected: Option<u64>,
     received: u64,
@@ -298,6 +302,7 @@ impl AudioBody {
         self.service.spawn_feedback(
             self.selected.clone(),
             self.log.take(),
+            self.first_frame_log.take(),
             outcome,
             self.status,
             error,
@@ -342,23 +347,35 @@ impl HttpBody for AudioBody {
                                 "上游音频超过声明长度",
                             ))));
                         }
+                        let end = this.inner.as_ref().is_some_and(HttpBody::is_end_stream);
+                        if end
+                            && this
+                                .expected
+                                .is_some_and(|expected| expected != this.received)
+                        {
+                            this.finish("interrupted", Some("early_eof"), true);
+                            return Poll::Ready(Some(Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "上游音频提前结束",
+                            ))));
+                        }
+                        if this.first_frame_log.is_none()
+                            && !data.is_empty()
+                            && let Some(log) = &this.log
+                        {
+                            this.first_frame_log = Some(this.service.spawn_first_frame_log(
+                                log.id,
+                                &this.selected,
+                                this.status,
+                                this.request_started.elapsed(),
+                            ));
+                        }
                         let data = Bytes::from_owner(DeliveryChunk {
                             data,
                             _permit: this.permit.clone(),
                         });
-                        if this.inner.as_ref().is_some_and(HttpBody::is_end_stream) {
-                            if this
-                                .expected
-                                .is_some_and(|expected| expected != this.received)
-                            {
-                                this.finish("interrupted", Some("early_eof"), true);
-                                return Poll::Ready(Some(Err(io::Error::new(
-                                    io::ErrorKind::UnexpectedEof,
-                                    "上游音频提前结束",
-                                ))));
-                            } else {
-                                this.finish("success", None, false);
-                            }
+                        if end {
+                            this.finish("success", None, false);
                         }
                         return Poll::Ready(Some(Ok(Frame::data(data))));
                     }

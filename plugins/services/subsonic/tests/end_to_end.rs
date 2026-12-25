@@ -35,6 +35,7 @@ use tempfile::TempDir;
 use tokio::{
     net::TcpListener,
     process::Command,
+    sync::Notify,
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -85,10 +86,10 @@ fn client() -> Result<Client> {
         .build()?)
 }
 
-async fn ready(host: &Host) -> Result<()> {
+async fn ready(host: &Host, plugins: &[&str]) -> Result<()> {
     timeout(Duration::from_secs(15), async {
         loop {
-            if ["subsonic", PLATFORM].iter().all(|id| {
+            if plugins.iter().all(|id| {
                 host.supervisor()
                     .status(id)
                     .is_some_and(|state| state.state == PluginState::Ready && state.pid.is_some())
@@ -115,7 +116,7 @@ async fn start(directory: &Path, first: bool) -> Result<Host> {
         ..Config::default()
     })
     .await?;
-    if let Err(error) = ready(&host).await {
+    if let Err(error) = ready(&host, &["subsonic", PLATFORM]).await {
         host.shutdown().await?;
         return Err(error);
     }
@@ -283,10 +284,17 @@ async fn api_key(client: &Client, base: &str, cookie: &str) -> Result<String> {
 
 const AUDIO_ETAG: &str = "\"subsonic-local-audio-v1\"";
 
+#[derive(Default)]
+struct ProbeGate {
+    started: Notify,
+    release: Notify,
+}
+
 #[derive(Clone)]
 struct AudioState {
     bytes: Arc<Vec<u8>>,
     requests: Arc<Mutex<Vec<HeaderMap>>>,
+    first_probe: Option<Arc<ProbeGate>>,
 }
 
 struct LocalAudio {
@@ -302,11 +310,15 @@ impl Drop for LocalAudio {
 }
 
 async fn serve_audio(State(state): State<AudioState>, request: Request) -> Response {
-    state
-        .requests
-        .lock()
-        .unwrap()
-        .push(request.headers().clone());
+    let first = {
+        let mut requests = state.requests.lock().unwrap();
+        requests.push(request.headers().clone());
+        requests.len() == 1
+    };
+    if first && let Some(gate) = state.first_probe {
+        gate.started.notify_one();
+        gate.release.notified().await;
+    }
     let total = state.bytes.len();
     let mut start = 0;
     let mut end = total - 1;
@@ -368,7 +380,7 @@ async fn serve_audio(State(state): State<AudioState>, request: Request) -> Respo
         .unwrap()
 }
 
-async fn local_audio() -> Result<LocalAudio> {
+async fn local_audio(first_probe: Option<Arc<ProbeGate>>) -> Result<LocalAudio> {
     // 容器已有 ffmpeg；只生成离线音频，不安装本机工具链或访问外部服务。
     let mut command = Command::new("ffmpeg");
     command.kill_on_drop(true).args([
@@ -403,6 +415,7 @@ async fn local_audio() -> Result<LocalAudio> {
     let state = AudioState {
         bytes: Arc::new(generated.stdout),
         requests: Arc::new(Mutex::new(Vec::new())),
+        first_probe,
     };
     let app = Router::new()
         .route("/audio", get(serve_audio))
@@ -842,9 +855,7 @@ async fn 真实宿主榜单分页只读目录与结构化歌词完全离线可�
     result
 }
 
-#[tokio::test]
-async fn 真实宿主音频字节续传下载与预检由音源准备和宿主交付() -> Result<()> {
-    let upstream = local_audio().await?;
+async fn audio_host(stream_mode: &str) -> Result<(TempDir, Db, Host)> {
     let directory = fixture_directory().await?;
     stage(
         directory.path(),
@@ -853,8 +864,137 @@ async fn 真实宿主音频字节续传下载与预检由音源准备和宿主�
     )?;
     let db = Db::open(directory.path()).await?;
     db.set_setting("networkAllowPrivate", "true").await?;
-    db.set_setting("streamMode", "\"proxy\"").await?;
+    db.set_setting("streamMode", &json!(stream_mode).to_string())
+        .await?;
     let host = start(directory.path(), true).await?;
+    Ok((directory, db, host))
+}
+
+async fn add_audio_source(host: &Host, client: &Client, cookie: &str, url: &str) -> Result<String> {
+    ready(host, &[SOURCE]).await?;
+    let source = web(
+        client,
+        &base(host),
+        cookie,
+        Method::POST,
+        "/sources/instances",
+        Some(json!({
+            "pluginId": SOURCE,
+            "name": "Subsonic 离线音源",
+            "enabled": true,
+            "fields": {"url": url}
+        })),
+    )
+    .await?;
+    ensure!(source["state"] == "ready", "真实音源实例未装载：{source}");
+    Ok(source["id"].as_str().context("缺少音源实例 ID")?.to_owned())
+}
+
+#[tokio::test]
+async fn 真实宿主强制直链并发_head_和_get_共用一次准备且仅_get_记录播放() -> Result<()> {
+    let gate = Arc::new(ProbeGate::default());
+    let upstream = local_audio(Some(gate.clone())).await?;
+    let (_directory, db, host) = audio_host("force_redirect").await?;
+    let result = async {
+        let client = client()?;
+        let base = base(&host);
+        let cookie = cookie(&client, &base).await?;
+        let id = add_audio_source(&host, &client, &cookie, &upstream.url).await?;
+        let redirect = async |method: Method| {
+            let response = request(
+                &client,
+                &base,
+                method.clone(),
+                "",
+                "stream",
+                &[("id", "tr-sx-sample"), ("quality", "320k"), ("c", "Amcfy")],
+            )
+            .send()
+            .await?;
+            // 宿主逐请求校验票据绑定的方法，每张票据只能消费一次。
+            ensure!(
+                response.status() == StatusCode::FOUND
+                    && response.headers()[header::LOCATION] == upstream.url,
+                "{method} 未直接跳转到本地音频"
+            );
+            ensure!(response.bytes().await?.is_empty(), "{method} 跳转包含正文");
+            Result::<()>::Ok(())
+        };
+
+        // 在 HEAD 的首段探测尚未返回时发起 GET，等 GET 取到元数据再放行探测。
+        let get = async {
+            gate.started.notified().await;
+            ensure!(playback_logs(&db).await? == 0, "HEAD 误记为播放");
+            redirect(Method::GET).await
+        };
+        let release = async {
+            while !db
+                .main_read(|connection| {
+                    Ok(connection.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM playback_events WHERE stage = 'metadata')",
+                        [],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await?
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+            gate.release.notify_one();
+            Ok(())
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::try_join!(redirect(Method::HEAD), get, release)
+        })
+        .await
+        .context("等待 HEAD 探测与 GET 准备重叠超时")??;
+        ensure!(playback_logs(&db).await? == 1, "并发请求应只记录一次 GET");
+
+        redirect(Method::HEAD).await?;
+        ensure!(playback_logs(&db).await? == 1, "缓存命中的 HEAD 误记为播放");
+        redirect(Method::GET).await?;
+        let logs = web(&client, &base, &cookie, Method::GET, "/playback/logs", None).await?;
+        ensure!(
+            logs["total"] == 2
+                && logs["items"][1]["status"] == "302"
+                && logs["items"][1]["cached"] == false
+                && logs["items"][0]["cached"] == true,
+            "并发 GET 应共用冷启动准备，后续 GET 应命中缓存"
+        );
+        let stats = web(
+            &client,
+            &base,
+            &cookie,
+            Method::GET,
+            &format!("/sources/instances/{id}/statistics"),
+            None,
+        )
+        .await?;
+        ensure!(
+            stats["total"]["calls"] == 1 && stats["total"]["attempts"] == 1,
+            "应只向音源取链一次：{}",
+            stats["total"]
+        );
+        let requests = upstream.state.requests.lock().unwrap();
+        ensure!(
+            requests.len() == 1
+                && requests[0]
+                    .get(header::RANGE)
+                    .is_some_and(|range| range.as_bytes().starts_with(b"bytes=0-")),
+            "上游应只收到一次首段探测，实际请求数为 {}",
+            requests.len()
+        );
+        Ok(())
+    }
+    .await;
+    host.shutdown().await?;
+    result
+}
+
+#[tokio::test]
+async fn 真实宿主音频字节续传下载与预检由音源准备和宿主交付() -> Result<()> {
+    let upstream = local_audio(None).await?;
+    let (_directory, db, host) = audio_host("proxy").await?;
     let result = async {
         timeout(Duration::from_secs(15), async {
             loop {

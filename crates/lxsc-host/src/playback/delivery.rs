@@ -3,11 +3,32 @@
 use std::time::Duration;
 
 use http::StatusCode;
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 
 use super::work::TraceEvents;
 use super::{AudioTicket, Playback, PlaybackError, Selected};
 use crate::db::{PlaybackEvent, PlaybackLog, now_ms};
+
+fn delivery_event(
+    selected: &Selected,
+    status: StatusCode,
+    stage: &str,
+    error: Option<&str>,
+    elapsed: Duration,
+) -> PlaybackEvent {
+    PlaybackEvent {
+        at: now_ms(),
+        stage: stage.into(),
+        instance_id: Some(selected.candidate.id.clone()),
+        platform: Some(selected.track.platform.clone()),
+        quality: Some(selected.quality.to_string()),
+        status: Some(status.as_u16().to_string()),
+        cached: selected.cached,
+        error: error.map(str::to_owned),
+        elapsed_ms: Some(elapsed.as_millis().min(i64::MAX as u128) as i64),
+        ..Default::default()
+    }
+}
 
 impl Playback {
     pub(crate) fn consume_ticket(
@@ -51,7 +72,7 @@ impl Playback {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn finish_delivery(
         &self,
-        mut log: Option<PlaybackLog>,
+        log: Option<PlaybackLog>,
         selected: &Selected,
         outcome: &str,
         status: StatusCode,
@@ -59,7 +80,7 @@ impl Playback {
         error: Option<&str>,
         elapsed: Duration,
     ) {
-        if let Some(log) = log.as_mut() {
+        if let Some(mut log) = log {
             log.delivery = Some(
                 if stage == "redirect" {
                     "redirect"
@@ -71,24 +92,28 @@ impl Playback {
             log.outcome = Some(outcome.into());
             log.status = Some(status.as_u16().to_string());
             log.updated_at = now_ms();
-            self.save_log(
-                log.clone(),
-                vec![PlaybackEvent {
-                    at: now_ms(),
-                    stage: stage.into(),
-                    instance_id: Some(selected.candidate.id.clone()),
-                    platform: Some(selected.track.platform.clone()),
-                    quality: Some(selected.quality.to_string()),
-                    status: Some(status.as_u16().to_string()),
-                    cached: selected.cached,
-                    error: error.map(str::to_owned),
-                    elapsed_ms: Some(elapsed.as_millis().min(i64::MAX as u128) as i64),
-                    ..Default::default()
-                }],
-            )
-            .await;
+            let event = delivery_event(selected, status, stage, error, elapsed);
+            self.save_log(log, vec![event]).await;
         }
     }
+
+    pub(crate) fn spawn_first_frame_log(
+        &self,
+        log_id: i64,
+        selected: &Selected,
+        status: StatusCode,
+        elapsed: Duration,
+    ) -> JoinHandle<()> {
+        let event = delivery_event(selected, status, "proxy_first_frame", None, elapsed);
+        let db = self.0.db.clone();
+        self.0.tasks.spawn(async move {
+            let at = event.at;
+            if let Err(error) = db.append_playback_events(log_id, vec![event], at).await {
+                tracing::warn!(%error,"代理首帧诊断保存失败");
+            }
+        })
+    }
+
     pub(super) async fn failed_prepare(
         &self,
         mut log: Option<PlaybackLog>,
@@ -160,6 +185,7 @@ impl Playback {
         &self,
         selected: Selected,
         log: Option<PlaybackLog>,
+        first_frame_log: Option<JoinHandle<()>>,
         outcome: &'static str,
         status: StatusCode,
         error: Option<&'static str>,
@@ -170,6 +196,10 @@ impl Playback {
         self.0.tasks.spawn(async move {
             if upstream_failed {
                 service.report_failure(&selected, "proxy_copy").await;
+            }
+            // 首帧也可能是末帧。只在后台等待写入，保证同毫秒的事件顺序。
+            if let Some(task) = first_frame_log {
+                let _ = task.await;
             }
             service
                 .finish_delivery(

@@ -28,7 +28,7 @@
 
 - **302**：返回已验证直链的 Location，正文为空，`Cache-Control: no-store`、`Referrer-Policy: no-referrer`。宿主不能观察后续客户端直连下载是否成功，因此 redirect 的 success 只表示成功交出跳转。
 - **200/206**：宿主流式代理音频，内存有界，不设置响应体总量上限。使用安全出站，逐跳核对地址；不透传客户端 Cookie、Authorization、X-Lxsc 或上游 trailers。
-- **HEAD**：与对应资源使用相同选择及验证，默认代理取得真实响应头后关闭上游，正文为空。全局 `streamMode=force_redirect` 仍可强制跳转。
+- **HEAD**：默认代理取得真实响应头后关闭上游，正文为空。全局 `streamMode=force_redirect` 时，HEAD 与 GET 均返回 302，相同选源条件下共享在途准备与验证。每个请求单独校验原始方法、Range 和 If-Range，并使用独立的一次性票据。
 - **416**：范围非法、资源身份或续传响应不匹配；不会把上游错误页面当音频输出。客户端应重新下载整份文件。
 
 音源返回酷我（`*.kuwo.cn` 单级子域名）和 QQ 音乐（`*.stream.qqmusic.qq.com`、`aqqmusic.tc.qq.com`）的 `http://` 直链时，宿主先用同一地址的 `https://` 做真实探测，通过后验证、缓存和交付的都是 https 地址；只有 https 连接失败或超时才退回原来的 http。其他域名保持音源给出的协议。
@@ -55,7 +55,7 @@ quality 模式优先健康等级，再比较请求档、动态评分与创建顺
 
 sourceConcurrency 是主力实际在途的取链＋验证上限，本平台和跨平台共享额度。首批按近期表现发起 1–3 路，按首批首次成功耗时的 P90 自适应追加，默认间隔 250 毫秒，失败立即补位。满并发时可替换取链过慢的健康实例。详见[自适应竞速](sources.md#自适应竞速)。
 
-选源依次为本平台主力（normal）、换平台主力、兜底（fallback），角色只由管理员指定（见 [音源 API](sources.md) 的“主力与兜底”）。所在平台主力都没有结果时，通过 catalog 搜索严格同歌手、同版本、相近时长的换平台候选，同样阶梯式竞速；仍没有结果就按创建顺序逐个尝试兜底，换源搜到的曲目一并交给兜底。
+选源依次为本平台主力（normal）、换平台主力、兜底（fallback），角色只由管理员指定（见 [音源 API](sources.md) 的“主力与兜底”）。并发至少为 2 且本平台取链停滞时，正式播放可提前检索其他平台，选择一路同歌手、同版本、相近时长的健康主力加入竞速。主力共用并发额度和音质等待窗口。本平台主力没有结果时复用检索结果，继续尝试其余换平台候选。随后按创建顺序逐个尝试兜底，换源搜到的曲目一并交给兜底。
 
 存在可用兜底时，主力不论因何没有结果都会转入兜底，包括超时、断网、限流或隔离暂停、换源搜索失败及插件返回 unavailable/busy。唯一例外是本机无法验证音频（缺少解码器或解码排队已满），直接返回原错误，不调用兜底。存在兜底时主力与换源合计最多 15 秒，到时中止并记 `normal_timeout` 事件；没有兜底时不设此上限。限流和隔离都保留 `source_paused` 诊断事件，指定实例测试仍提示限流或故障暂停。
 
@@ -63,7 +63,7 @@ sourceConcurrency 是主力实际在途的取链＋验证上限，本平台和�
 
 单次取链 4 秒，取链＋探测单次上限 8 秒，真实探测 3 秒，换平台搜索 5 秒，整体准备 30 秒。解码槽位按 CPU 数限制为 1–4 个，槽位不足时在探测预算内排队；截止时仍等待本机槽位则返回 busy，不当成音源超时、不扣分、不删除有效直链缓存，decoder_unavailable 同样保留缓存。全局准备准入 16、队列 32、每用户 4，最多等 2 秒；代理传输准入 32、无排队、每用户 4。未消费票据固定 30 秒过期并释放上游连接与额度。
 
-直链按 urlCacheTTL 保存（0 关闭，-1 永久）；降档最多 5 分钟、TX 最多 60 秒、fallback 最多 10 分钟，取最严格上限。探测成功 45 秒，失败 3 秒；decoder_unavailable、busy、timeout 不入失败探测缓存，预取只缓存成功探测，不保存失败探测结论。完整失败结论 30 秒，跨平台/fallback 成功结论 30 分钟，但主力只是暂时失败时 fallback 成功不写结论；重复命中不续期。插件版本/启停、实例启停/内容/能力/调度角色与分区开关及播放、出站配置指纹改变会作废旧缓存，普通进程重启不改变资源 digest。
+直链按 urlCacheTTL 保存（0 关闭，-1 永久）；降档最多 5 分钟、TX 最多 60 秒、fallback 最多 10 分钟，取最严格上限。探测成功 45 秒，失败 3 秒；decoder_unavailable、busy、timeout 不入失败探测缓存，预取只缓存成功探测，不保存失败探测结论。完整失败结论保存 30 秒。仅在前序主力确定失败并最终选用替代结果时，跨平台或兜底结论保存 30 分钟。强制跳转且启用直链缓存时，提前换源胜出或前序主力仅临时失败，会为同曲、同请求音质、相同配置及交付条件的后续请求保留 5 秒候选提示，仅用于复用有效直链。临时故障时兜底直链也最多缓存 5 秒。命中结论或提示均不续期。插件版本/启停、实例启停/内容/能力/调度角色与分区开关及播放、出站配置指纹改变会作废旧缓存，普通进程重启不改变资源 digest。
 
 错误体采用统一格式：
 
@@ -98,4 +98,6 @@ sourceConcurrency 是主力实际在途的取链＋验证上限，本平台和�
 
 返回 `{"items":[事件对象]}`，与详情采用同一事务内的权限判断。
 
-事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、source_replaced、cross_search、cross_hedge、normal_timeout、fallback、url_cache_invalidated、proxy_response、prepare、redirect、head、range、proxy_copy、ticket_expired 等。source_replaced 标记取链较慢的请求被替换，elapsedMs 为撤销时已等待的时长。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。
+事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、source_replaced、cross_search、cross_hedge、normal_timeout、fallback、url_cache_invalidated、proxy_response、proxy_first_frame、prepare、redirect、head、range、proxy_copy、ticket_expired 等。source_replaced 标记取链较慢的请求被替换，elapsedMs 为撤销时已等待的时长。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。
+
+代理请求的 `proxy_response.elapsedMs` 记录打开上游至收到响应头的耗时。`proxy_first_frame.elapsedMs` 从服务端进入播放准备开始计时，直到首次向 HTTP 层交付非空音频数据，包含准入、选源、验音与等待首帧的时间。每次代理交付最多记录一次。HEAD、302、空流和首帧前中断的请求没有该事件。`proxy_copy` 记录传输收尾。客户端跟随 302 后的等待和设备实际出声时间需在客户端测量。

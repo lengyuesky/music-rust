@@ -21,6 +21,8 @@ pub(crate) struct AudioTicket {
     pub response: Option<Response>,
     pub permit: Option<AdmissionPermit>,
     pub log: Option<PlaybackLog>,
+    /// 代理首帧耗时从播放请求进入准备流程时算起，包含准入等待和选源。
+    pub request_started: Instant,
     pub expires: Instant,
 }
 #[derive(Default)]

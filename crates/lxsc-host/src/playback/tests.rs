@@ -818,7 +818,7 @@ async fn 下游放弃代理仅记中断不惩罚音源且传输准入释放() {
         "normal",
         "a",
         Quality::K320,
-        Plan::url(&server.url, Duration::ZERO),
+        Plan::url(&server.url, Duration::from_millis(30)),
     );
     let context = context(Method::GET, HeaderMap::new());
     let prepared = state
@@ -845,29 +845,59 @@ async fn 下游放弃代理仅记中断不惩罚音源且传输准入释放() {
     )
     .await;
     let mut body = response.into_body();
-    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(frame.is_data());
-    drop(frame);
-    drop(body);
-    state.playback.0.tasks.close();
-    state.playback.0.tasks.wait().await;
     let (logs, _) = state
         .db
         .playback_logs(Some(1), 50, 0, now_ms())
         .await
         .unwrap();
-    assert_eq!(logs[0].outcome.as_deref(), Some("interrupted"));
-    let events = state
-        .db
-        .playback_log_detail(logs[0].id, Some(1), now_ms())
+    let id = logs[0].id;
+    let detail = || async {
+        state
+            .db
+            .playback_log_detail(id, Some(1), now_ms())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let (_, events) = detail().await;
+    assert!(events.iter().any(|event| event.stage == "proxy_response"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.stage == "proxy_first_frame")
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
         .await
         .unwrap()
         .unwrap()
-        .1;
+        .unwrap();
+    assert!(frame.data_ref().is_some_and(|chunk| !chunk.is_empty()));
+    drop(frame);
+    // 上游仍保持连接，首帧诊断应已可读，并且包含取链耗时。
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    state.playback.0.tasks.reopen();
+    let (log, events) = detail().await;
+    assert_eq!(log.outcome.as_deref(), Some("prepared"));
+    let first = events.last().unwrap();
+    assert_eq!(first.stage, "proxy_first_frame");
+    assert!(first.elapsed_ms.unwrap() >= 30);
+    assert_eq!(first.status.as_deref(), Some("200"));
+    assert_eq!(first.instance_id, log.instance_id);
+    assert_eq!(first.quality, log.quality);
+    assert_eq!(first.cached, log.cached);
+    drop(body);
+    state.playback.0.tasks.close();
+    state.playback.0.tasks.wait().await;
+    let (log, events) = detail().await;
+    assert_eq!(log.outcome.as_deref(), Some("interrupted"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.stage == "proxy_first_frame")
+            .count(),
+        1
+    );
     assert!(
         events
             .iter()
@@ -1013,6 +1043,8 @@ async fn 音质等待冷启动最多半秒且取消高档在途调用不记失�
 #[tokio::test]
 async fn 主力暂时失败也转入兜底但只有确定失败才写换源结论() {
     let temporary = [
+        Plan::error(ErrorCode::RateLimited),
+        Plan::error(ErrorCode::Upstream),
         Plan::error(ErrorCode::Unavailable),
         Plan::error(ErrorCode::Busy),
         Plan::error(ErrorCode::Timeout),
@@ -1059,6 +1091,18 @@ async fn 主力暂时失败也转入兜底但只有确定失败才写换源结�
             .unwrap();
         assert_eq!(ticket.selected.candidate.plugin_id, "fallback");
         assert_eq!(fixture.mock.calls()[0].0, "normal");
+        // 同一平台的直链会按原曲 ID 读取，临时故障也不能让这条路径长期跳过恢复的主力。
+        let cached = state
+            .db
+            .playback_url(
+                state.playback.fingerprint(),
+                "tr-wy-a".into(),
+                Quality::K320,
+                now_ms() + 10_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached.is_some(), remembered);
         // 暂时失败若写入结论，这首歌之后半小时都会跳过已经恢复的主力。
         assert_eq!(
             state
@@ -1069,11 +1113,326 @@ async fn 主力暂时失败也转入兜底但只有确定失败才写换源结�
                 .unwrap()
                 .substitutes
                 .values()
-                .any(|conclusion| conclusion.fallback),
+                .any(|conclusion| conclusion.kind == cache::Substitute::Fallback),
             remembered
         );
         state.playback.shutdown().await;
         state.sources.shutdown().await;
+        server.close().await;
+    }
+}
+
+/// 只用本地合成 FLAC。原平台停在取链，另一平台有同名同歌手、同时长的版本。
+async fn cross_fixture(extra: &[(&str, SourceRole)]) -> (Fixture, Playback, HttpAudio) {
+    let mut plugins = vec![("home", SourceRole::Normal), ("cross", SourceRole::Normal)];
+    plugins.extend_from_slice(extra);
+    let fixture = make_fixture(&plugins).await;
+    let state = &fixture.state;
+    let server = HttpAudio::start(audio("flac").await, StatusCode::OK, HeaderMap::new()).await;
+    for (id, _) in plugins {
+        let platform = if id == "cross" { "tx" } else { "wy" };
+        fixture.mock.capabilities(id, &[platform], &[Quality::Flac]);
+        fixture.mock.restart(id);
+        if id != "cross" {
+            fixture.mock.plan(
+                id,
+                "a",
+                Quality::Flac,
+                Plan::url(&server.url, Duration::from_secs(20)),
+            );
+        }
+    }
+    state.sources.ensure_ready().await;
+    fixture.mock.plan(
+        "cross",
+        "b",
+        Quality::Flac,
+        Plan::url(&server.url, Duration::from_millis(40)),
+    );
+    let catalog = crate::catalog::cross_catalog(state.db.clone(), vec![track("tx", "b")]);
+    let service = service_with(state, catalog, AudioProbe::new(state.outbound.clone()));
+    (fixture, service, server)
+}
+
+#[tokio::test]
+async fn amcfy_冷启动同档换源且强制跳转的_head_和_get_复用验证() {
+    for first in [Method::GET, Method::HEAD] {
+        let (fixture, service, server) = cross_fixture(&[]).await;
+        let state = &fixture.state;
+        state.settings.update(serde_json::json!({
+            "sourceConcurrency": 2, "sourceSelection": "quality", "streamMode": "force_redirect"
+        }).as_object().unwrap().clone()).await.unwrap();
+        let prepare = async |method: Method| {
+            let mut input = request(
+                Quality::Flac,
+                DeliveryPreference::Auto,
+                PlaybackPurpose::Stream,
+                method == Method::GET,
+            );
+            input.client.name = "Amcfy".into();
+            let response = service
+                .prepare(
+                    input,
+                    Some("service"),
+                    context(method.clone(), HeaderMap::new()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.media.delivery, MediaDelivery::Redirect);
+            assert_eq!(response.media.content_type, "audio/flac");
+            let ticket = service
+                .consume_ticket(&response.ticket, Some("service"), None)
+                .unwrap();
+            assert_eq!(ticket.method, method);
+            assert_eq!(ticket.selected.quality, Quality::Flac);
+            ticket.selected
+        };
+        let started = Instant::now();
+        let selected = prepare(first.clone()).await;
+        assert_eq!(selected.track.host_id(), "tr-tx-b");
+        assert!(!selected.cached);
+        let elapsed = started.elapsed();
+        assert!(
+            (Duration::from_millis(500)..Duration::from_secs(3)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+        if first == Method::HEAD {
+            let get = prepare(Method::GET).await;
+            assert!(get.cached);
+            assert_eq!(get.created_at, selected.created_at);
+        }
+        eprintln!(
+            "Amcfy {first} 首次准备 {elapsed:?}，全程 {:?}",
+            started.elapsed()
+        );
+        assert_eq!(fixture.mock.calls().len(), 2);
+        assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 2);
+        assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(server.requests.load(Ordering::Acquire), 1);
+        let (logs, _) = state
+            .db
+            .playback_logs(Some(1), 10, 0, now_ms())
+            .await
+            .unwrap();
+        assert_eq!(logs.len(), 1);
+        let (_, events) = state
+            .db
+            .playback_log_detail(logs[0].id, Some(1), now_ms())
+            .await
+            .unwrap()
+            .unwrap();
+        let count = |stage| events.iter().filter(|event| event.stage == stage).count();
+        assert_eq!(count("cross_hedge"), usize::from(first == Method::GET));
+        assert_eq!(count("cross_search"), usize::from(first == Method::GET));
+        assert_eq!(
+            count("substitute_cache"),
+            usize::from(first == Method::HEAD)
+        );
+        {
+            let mut caches = service.0.caches.lock().unwrap();
+            assert!(caches.exhausted.is_empty());
+            assert!(caches.platform_stalls.is_empty());
+            let key = &selected.origin_key;
+            let hint = caches.conclusion(key, Quality::Flac, now_ms()).unwrap();
+            assert!(hint.kind == cache::Substitute::CacheOnly);
+            assert!(caches.conclusion(key, Quality::K320, now_ms()).is_none());
+            assert!(
+                caches
+                    .conclusion(key, Quality::Flac, now_ms() + 5000)
+                    .is_none()
+            );
+            caches.substitutes.get_mut(key).unwrap().until = now_ms();
+        }
+        fixture.mock.plan(
+            "home",
+            "a",
+            Quality::Flac,
+            Plan::url(&server.url, Duration::ZERO),
+        );
+        assert_eq!(prepare(Method::GET).await.track.host_id(), "tr-wy-a");
+        assert_eq!(fixture.mock.calls().len(), 3);
+        service.shutdown().await;
+        service.0.catalog.shutdown().await;
+        state.sources.shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn 提前换源满并发时只替换一路且失败后可重试原平台() {
+    for success in [true, false] {
+        let (fixture, service, server) = cross_fixture(&[("spare", SourceRole::Normal)]).await;
+        if !success {
+            fixture.mock.plan(
+                "home",
+                "a",
+                Quality::Flac,
+                Plan::url(&server.url, Duration::from_millis(850)),
+            );
+            fixture.mock.plan(
+                "cross",
+                "b",
+                Quality::Flac,
+                Plan::error(ErrorCode::NotFound),
+            );
+        }
+        let options = attempt_options(&fixture.state, 2);
+        let events = TraceEvents::default();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            service.resolve(
+                track("wy", "a"),
+                Quality::Flac,
+                options.clone(),
+                events.clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.track.platform, if success { "tx" } else { "wy" });
+        let calls = fixture.mock.calls();
+        assert_eq!(calls.iter().filter(|c| c.0 == "cross").count(), 1);
+        assert_eq!(calls.len(), if success { 3 } else { 4 });
+        assert_eq!(
+            events
+                .snapshot()
+                .iter()
+                .filter(|e| e.stage == "source_replaced")
+                .count(),
+            1
+        );
+        assert_eq!(fixture.mock.maximum.load(Ordering::Acquire), 2);
+        assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(options.gate.available_permits(), 2);
+        service.shutdown().await;
+        service.0.catalog.shutdown().await;
+        fixture.state.sources.shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn 提前换源验音后自动降档要等在途高档且预算到期保留可播结果() {
+    for home_succeeds in [true, false] {
+        let (fixture, service, server) = cross_fixture(&[("fallback", SourceRole::Fallback)]).await;
+        let mut lower = Plan::url(&server.url, Duration::ZERO);
+        lower.result.as_mut().unwrap().quality = Some(Quality::K320);
+        fixture.mock.plan("cross", "b", Quality::Flac, lower);
+        if home_succeeds {
+            fixture.mock.plan(
+                "home",
+                "a",
+                Quality::Flac,
+                Plan::url(&server.url, Duration::from_millis(700)),
+            );
+        }
+        let events = TraceEvents::default();
+        let options = Options {
+            selection: SourceSelection::Quality,
+            normal_limit: Duration::from_millis(950),
+            ..attempt_options(&fixture.state, 2)
+        };
+        let selected = service
+            .resolve(track("wy", "a"), Quality::Flac, options, events.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            selected.quality,
+            if home_succeeds {
+                Quality::Flac
+            } else {
+                Quality::K320
+            }
+        );
+        assert_eq!(fixture.mock.calls().len(), 2);
+        assert!(
+            events
+                .snapshot()
+                .iter()
+                .any(|event| event.stage == "media_probe"
+                    && event.quality.as_deref() == Some("320k"))
+        );
+        service.shutdown().await;
+        service.0.catalog.shutdown().await;
+        fixture.state.sources.shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn 提前换源跳过快速命中与单路播放及预取() {
+    let (fixture, service, server) = cross_fixture(&[]).await;
+    for (concurrency, prefetch, delay) in [(2, false, 0), (1, false, 600), (1, true, 600)] {
+        fixture.mock.plan(
+            "home",
+            "a",
+            Quality::Flac,
+            Plan::url(&server.url, Duration::from_millis(delay)),
+        );
+        let events = TraceEvents::default();
+        let options = Options {
+            prefetch,
+            ..attempt_options(&fixture.state, concurrency)
+        };
+        let selected = service
+            .resolve(track("wy", "a"), Quality::Flac, options, events.clone())
+            .await
+            .unwrap();
+        assert_eq!(selected.track.platform, "wy");
+        assert!(
+            events
+                .snapshot()
+                .iter()
+                .all(|event| !event.stage.starts_with("cross_"))
+        );
+    }
+    assert_eq!(fixture.mock.calls().len(), 3);
+    service.shutdown().await;
+    service.0.catalog.shutdown().await;
+    fixture.state.sources.shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn 提前换源时只有原平台确定失败才能写长期结论() {
+    for (error, permanent) in [(ErrorCode::RateLimited, false), (ErrorCode::NotFound, true)] {
+        let (fixture, service, server) = cross_fixture(&[]).await;
+        fixture
+            .mock
+            .plan("home", "a", Quality::Flac, Plan::error(error));
+        let options = Options {
+            mode: StreamMode::ForceRedirect,
+            ttl: 600,
+            ..attempt_options(&fixture.state, 2)
+        };
+        let selected = service
+            .resolve(
+                track("wy", "a"),
+                Quality::Flac,
+                options,
+                TraceEvents::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(selected.track.platform, "tx");
+        {
+            let caches = service.0.caches.lock().unwrap();
+            let later = now_ms() + 10_000;
+            assert_eq!(
+                caches
+                    .conclusion(&selected.origin_key, Quality::Flac, later)
+                    .is_some(),
+                permanent
+            );
+            assert_eq!(
+                caches.exhausted(&selected.origin_key, Quality::Flac.rank(), later),
+                permanent
+            );
+        }
+        service.shutdown().await;
+        service.0.catalog.shutdown().await;
+        fixture.state.sources.shutdown().await;
         server.close().await;
     }
 }
@@ -2054,18 +2413,22 @@ async fn 音频跳转与代理字节及_head_和下载非零范围拒绝() {
     let response = media::deliver_web_audio(state, &prepared.ticket, 1, &client, None).await;
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(response.headers()[header::LOCATION], server.url);
+    let proxy = request(
+        Quality::K320,
+        DeliveryPreference::Proxy,
+        PlaybackPurpose::Stream,
+        true,
+    );
+    // 已拿到上游响应头，但客户端在读取数据前取消。
+    let cancelled = state
+        .playback
+        .prepare(proxy.clone(), None, client.clone())
+        .await
+        .unwrap();
+    drop(media::deliver_web_audio(state, &cancelled.ticket, 1, &client, None).await);
     let prepared = state
         .playback
-        .prepare(
-            request(
-                Quality::K320,
-                DeliveryPreference::Proxy,
-                PlaybackPurpose::Stream,
-                true,
-            ),
-            None,
-            client.clone(),
-        )
+        .prepare(proxy, None, client.clone())
         .await
         .unwrap();
     let response = media::deliver_web_audio(
@@ -2096,7 +2459,7 @@ async fn 音频跳转与代理字节及_head_和下载非零范围拒绝() {
                 Quality::K320,
                 DeliveryPreference::Auto,
                 PlaybackPurpose::Stream,
-                false,
+                true,
             ),
             None,
             client.clone(),
@@ -2130,6 +2493,35 @@ async fn 音频跳转与代理字节及_head_和下载非零范围拒绝() {
         assert_eq!(error.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     }
     state.playback.shutdown().await;
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 50, 0, now_ms())
+        .await
+        .unwrap();
+    let mut copies = 0;
+    for log in logs {
+        let (_, events) = state
+            .db
+            .playback_log_detail(log.id, Some(1), now_ms())
+            .await
+            .unwrap()
+            .unwrap();
+        let stages: Vec<_> = events
+            .iter()
+            .map(|event| event.stage.as_str())
+            .filter(|stage| stage.starts_with("proxy_"))
+            .collect();
+        if log.outcome.as_deref() == Some("success") && stages.contains(&"proxy_copy") {
+            copies += 1;
+            assert_eq!(
+                stages,
+                ["proxy_response", "proxy_first_frame", "proxy_copy"]
+            );
+        } else {
+            assert!(!stages.contains(&"proxy_first_frame"));
+        }
+    }
+    assert_eq!(copies, 1);
     state.sources.shutdown().await;
     server.close().await;
 }

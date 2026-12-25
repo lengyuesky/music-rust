@@ -1,17 +1,27 @@
 //! 有界结论与探测缓存。读取不续期，客户端连续重试不能把失败结论永久保活。
 
-use lxsc_proto::Track;
+use lxsc_proto::{Quality, Track};
 use std::collections::BTreeMap;
 
 use crate::media::probe::{MediaInfo, ProbeError};
 
 pub(super) const EXHAUSTED_TTL: i64 = 30_000;
 pub(super) const SUBSTITUTE_TTL: i64 = 30 * 60 * 1000;
+pub(super) const HANDOFF_SECONDS: i64 = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Substitute {
+    Normal,
+    Fallback,
+    /// 临时胜出的候选只提示紧随其后的请求检查同档直链，不能据此跳过原平台重新取链。
+    CacheOnly,
+}
+
 #[derive(Clone)]
 pub(super) struct Conclusion {
-    pub rank: u8,
+    pub quality: Quality,
     pub track: Track,
-    pub fallback: bool,
+    pub kind: Substitute,
     pub until: i64,
 }
 pub(super) type ProbeFlight = (
@@ -72,20 +82,28 @@ impl Caches {
         }
         cache.insert(key, (rank, now.saturating_add(EXHAUSTED_TTL)));
     }
-    pub(super) fn conclusion(&self, key: &str, rank: u8, now: i64) -> Option<Conclusion> {
+    pub(super) fn conclusion(&self, key: &str, quality: Quality, now: i64) -> Option<Conclusion> {
         self.substitutes
             .get(key)
-            .filter(|c| now < c.until && rank <= c.rank)
+            .filter(|c| now < c.until)
+            .filter(|c| match c.kind {
+                Substitute::CacheOnly => quality == c.quality,
+                _ => quality.rank() <= c.quality.rank(),
+            })
             .cloned()
     }
     pub(super) fn remember(
         &mut self,
         key: String,
-        rank: u8,
+        quality: Quality,
         track: Track,
-        fallback: bool,
+        kind: Substitute,
         now: i64,
     ) {
+        let ttl = match kind {
+            Substitute::CacheOnly => HANDOFF_SECONDS * 1000,
+            _ => SUBSTITUTE_TTL,
+        };
         self.substitutes.retain(|_, c| now < c.until);
         if self.substitutes.len() >= 2000
             && let Some(old) = self
@@ -99,10 +117,10 @@ impl Caches {
         self.substitutes.insert(
             key,
             Conclusion {
-                rank,
+                quality,
                 track,
-                fallback,
-                until: now.saturating_add(SUBSTITUTE_TTL),
+                kind,
+                until: now.saturating_add(ttl),
             },
         );
     }

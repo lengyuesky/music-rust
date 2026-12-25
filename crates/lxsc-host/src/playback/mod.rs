@@ -345,7 +345,8 @@ impl Playback {
             ttl: values.url_cache_ttl,
             preference: request.delivery,
             secure: context.secure,
-            head: context.method == Method::HEAD,
+            // 强制跳转时两种方法使用相同的选源与验音条件，原方法仍分别绑定各自的票据。
+            head: context.method == Method::HEAD && values.stream_mode != StreamMode::ForceRedirect,
             prefetch: false,
             normal_limit: NORMAL_LIMIT,
             gate: Arc::new(tokio::sync::Semaphore::new(
@@ -467,6 +468,7 @@ impl Playback {
         context: Arc<ClientRequest>,
         deadline: Instant,
     ) -> Result<PlaybackPrepareResponse, PlaybackError> {
+        let request_started = Instant::now();
         if self.0.stop.is_cancelled() {
             return Err(PlaybackError::busy());
         }
@@ -555,6 +557,7 @@ impl Playback {
                     response,
                     permit,
                     log: log.clone(),
+                    request_started,
                     expires: Instant::now() + Duration::from_secs(30),
                 };
                 self.expire_tickets().await;

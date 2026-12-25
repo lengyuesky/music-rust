@@ -22,8 +22,8 @@ const VERSION_MARKERS: [&str; 10] = [
     "mix",
 ];
 
-pub(super) fn normalize_title(title: &str) -> String {
-    let title = title
+fn title_with_version(title: &str) -> String {
+    title
         .trim()
         .to_lowercase()
         .chars()
@@ -35,7 +35,11 @@ pub(super) fn normalize_title(title: &str) -> String {
             character if character.is_whitespace() => ' ',
             character => character,
         })
-        .collect::<String>();
+        .collect()
+}
+
+pub(super) fn normalize_title(title: &str) -> String {
+    let title = title_with_version(title);
     let mut out = String::new();
     let mut tail = title.as_str();
     while let Some(index) = tail.find(['(', '[']) {
@@ -118,9 +122,22 @@ pub(super) fn rank_candidates(input: &Track, candidates: Vec<Track>) -> Vec<Trac
 }
 
 impl Catalog {
-    /// H4 在所在平台不可用时调用；所有就绪的其它平台都参与（不受管理员搜索子集限制）。
+    /// 只从已通过 cross_matches 的候选中提前取链。原平台仍有机会成功时，
+    /// 要求有歌手、时长依据，并保留现场版、伴奏等版本信息。
+    pub(crate) fn same_version(input: &Track, candidate: &Track) -> bool {
+        input.duration_ms != 0
+            && candidate.duration_ms != 0
+            && !singer_names(input).is_disjoint(&singer_names(candidate))
+            && title_with_version(&input.name)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .eq(title_with_version(&candidate.name)
+                    .chars()
+                    .filter(|c| !c.is_whitespace()))
+    }
+
+    /// 所有就绪的其它平台都参与（不受管理员搜索子集限制）。
     /// 每个平台最多一首，按时长差、搜索排名排序，仍带完整 extra，完全不请求音频。
-    #[allow(dead_code, reason = "换平台播放 H4 在下一轮接入")]
     pub(crate) async fn cross_candidates(&self, input: &Track) -> CatalogResult<Vec<Track>> {
         if input.name.trim().is_empty() {
             return Ok(Vec::new());
@@ -173,6 +190,25 @@ mod tests {
             qualities: Vec::new(),
             extra: Some(serde_json::json!({})),
         }
+    }
+
+    #[test]
+    fn 提前换源保留版本且要求歌手和时长已知() {
+        let original = info("wy", "歌曲 (Live)", "甲", 100_000);
+        let same = info("tx", "歌曲（live）", "甲/乙", 101_000);
+        assert!(Catalog::same_version(&original, &same));
+        for candidate in [
+            info("tx", "歌曲", "甲", 100_000),
+            info("tx", "歌曲 (伴奏)", "甲", 100_000),
+            info("tx", "歌曲 (Live)", "甲", 0),
+        ] {
+            assert!(cross_matches(&original, &candidate));
+            assert!(!Catalog::same_version(&original, &candidate));
+        }
+        assert!(!Catalog::same_version(
+            &info("wy", "歌曲 (Live)", "", 100_000),
+            &same
+        ));
     }
 
     #[test]

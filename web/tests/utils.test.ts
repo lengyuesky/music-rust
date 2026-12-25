@@ -285,6 +285,7 @@ describe('音源播放调度', () => {
   it('时间线里的兜底是一个步骤，旧日志的换层记录仍能显示', () => {
     expect(eventLabel('fallback')).toBe('尝试兜底音源'); expect(label('fallback')).toBe('兜底音源')
     expect(['normal_timeout', 'source_paused', 'tier_advance'].map(eventLabel)).toEqual(['主力超时，转兜底', '音源暂停中，已跳过', '进入下一层'])
+    expect(['proxy_response', 'proxy_first_frame', 'proxy_copy'].map(eventLabel)).toEqual(['代理响应头', '代理首帧', '代理传输'])
   })
 })
 describe('管理员跨用户歌单选项标签', () => {
