@@ -28,6 +28,8 @@ use ids::IdMap;
 use params::Params;
 use response::{ApiError, ApiResult, Format, Payload};
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// 路由仅接受 SDK 已验证的 ServiceContext。测试也必须显式提供该上下文。
 pub fn router(host: HostClient) -> Router {
     Router::new().fallback(dispatch).with_state(host)

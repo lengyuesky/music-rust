@@ -145,8 +145,7 @@ async fn upstream() -> Result<Upstream> {
 }
 
 fn stage(data: &Path, raw: Value, binary: &str) -> Result<()> {
-    let mut manifest: Manifest = serde_json::from_value(raw)?;
-    manifest.version = env!("CARGO_PKG_VERSION").into();
+    let manifest: Manifest = serde_json::from_value(raw)?;
     manifest.validate()?;
     let target = match env::consts::ARCH {
         "x86_64" => LINUX_AMD64,
@@ -183,12 +182,12 @@ fn stage_plugins(data: &Path, base: &str) -> Result<()> {
     let entry = json!({"linux-amd64":"bin/fixture","linux-arm64":"bin/fixture"});
     stage(
         data,
-        json!({"id":"fixture-h4-platform","name":"H4 测试平台","description":"离线播放平台夹具","version":"0.1.0","kind":"platform","protocol":1,"entry":entry,"settings":[],"platform":{"platforms":[{"id":"wy","name":"测试 WY","capabilities":["track","search.tracks","lyric","pic"]},{"id":"tx","name":"测试 TX","capabilities":["track","search.tracks","lyric","pic"]}]}}),
+        json!({"id":"fixture-h4-platform","name":"H4 测试平台","description":"离线播放平台夹具","version":env!("CARGO_PKG_VERSION"),"kind":"platform","protocol":1,"entry":entry,"settings":[],"platform":{"platforms":[{"id":"wy","name":"测试 WY","capabilities":["track","search.tracks","lyric","pic"]},{"id":"tx","name":"测试 TX","capabilities":["track","search.tracks","lyric","pic"]}]}}),
         env!("CARGO_BIN_EXE_fixture-h4-platform"),
     )?;
     stage(
         data,
-        json!({"id":"fixture-h4-service","name":"H4 测试服务","description":"离线播放服务夹具","version":"0.1.0","kind":"service","protocol":1,"entry":entry,"settings":[],"service":{"segment":"h4demo","rootPaths":["/rest/h4"],"label":"H4 测试服务"}}),
+        json!({"id":"fixture-h4-service","name":"H4 测试服务","description":"离线播放服务夹具","version":env!("CARGO_PKG_VERSION"),"kind":"service","protocol":1,"entry":entry,"settings":[],"service":{"segment":"h4demo","rootPaths":["/rest/h4"],"label":"H4 测试服务"}}),
         env!("CARGO_BIN_EXE_fixture-h4-service"),
     )
 }

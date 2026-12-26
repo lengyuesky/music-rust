@@ -26,6 +26,8 @@ use serde_json::json;
 use common::{Call, FnError, FnResult, success};
 use state::App;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// 与 Go 版 server.go 一一对应；路径始终是宿主剥离挂载段后的根相对路径。
 /// GET 默认不隐式开放 HEAD，只有媒体流、下载和播放清单显式允许 HEAD。
 pub const ENDPOINTS: &[(&str, &str)] = &[

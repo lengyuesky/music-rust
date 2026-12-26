@@ -2,9 +2,5 @@
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    lxsc_plugin_sdk::run_source(
-        env!("CARGO_PKG_VERSION"),
-        lxsc_plugin_lx::LxSource::default(),
-    )
-    .await
+    lxsc_plugin_sdk::run_source(lxsc_plugin_lx::VERSION, lxsc_plugin_lx::LxSource::default()).await
 }

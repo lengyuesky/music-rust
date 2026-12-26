@@ -1,13 +1,8 @@
 name: 双架构容器镜像构建
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - 'plugins/index.json'
-      - '.gitignore'
+  # main 推送由 docker-push.yml 判定后调用，手动构建始终可用。
+  workflow_call:
   workflow_dispatch:
     inputs:
       extra_tag:
@@ -63,9 +58,11 @@ jobs:
             printf '非法附加标签：%s\n' "$EXTRA_TAG" >&2
             exit 1
           fi
-          printf 'image=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          printf 'short_sha=%s\n' "$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
-          printf 'created=%s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_OUTPUT"
+          {
+            printf 'image=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}"
+            printf 'short_sha=%s\n' "$(git rev-parse --short=7 HEAD)"
+            printf 'created=%s\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          } >> "$GITHUB_OUTPUT"
       - name: 配置原生 Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
       - name: 登录 GHCR
@@ -272,10 +269,10 @@ jobs:
 
           {
             printf '### 双架构容器镜像已发布\n\n'
-            printf -- '- **镜像仓库**：`%s`\n' "$IMAGE_NAME"
-            printf -- '- **架构**：`linux/amd64` (`%s`)、`linux/arm64` (`%s`)\n' "$amd64" "$arm64"
+            printf -- "- **镜像仓库**：\`%s\`\n" "$IMAGE_NAME"
+            printf -- "- **架构**：\`linux/amd64\` (\`%s\`)、\`linux/arm64\` (\`%s\`)\n" "$amd64" "$arm64"
             printf -- '- **已发布标签**：\n'
             for t in "${published_tags[@]}"; do
-              printf '  - `%s:%s`\n' "$IMAGE_NAME" "$t"
+              printf "  - \`%s:%s\`\n" "$IMAGE_NAME" "$t"
             done
           } >> "$GITHUB_STEP_SUMMARY"

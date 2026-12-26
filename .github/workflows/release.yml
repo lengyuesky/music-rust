@@ -1,68 +1,78 @@
-name: 双架构 Release 与生产镜像
+name: 宿主与插件独立发布
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'plugin-*-v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 要发布的已有版本 Tag（例如 v0.1.0，必须与源码版本一致）
+        description: 已有标签（vX.Y.Z、plugin-ID-vX.Y.Z 或批量插件标签 plugins-批次名）
         required: true
         type: string
+      plugins:
+        description: auto 按改动和版本选择，all 全部，none 仅宿主，或逗号分隔的插件 ID
+        type: string
+        default: auto
 
 permissions:
   contents: read
 
+# 宿主和单插件发布可能选到同一版本。排队到上一轮市场索引写回后再计算计划。
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  group: release-${{ github.repository }}
+  queue: max
 
 env:
   LXSC_DX_SLOT: p1
 
 jobs:
   prepare:
-    name: 核对 Tag、宿主及六插件版本
+    name: 核对版本、改动和发布范围
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.version.outputs.sha }}
-      image: ${{ steps.version.outputs.image }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      image: ${{ steps.plan.outputs.image }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      host: ${{ steps.plan.outputs.host }}
+      plugins: ${{ steps.plan.outputs.plugins }}
     steps:
-      - name: 检出发布引用，不保留写入凭据
+      - name: 获取完整历史和各插件上次发布标签
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag 必须匹配已提交源码与全部插件清单
-        id: version
+      - name: 按 main 最新市场版本核对计划
+        id: plan
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          SELECTION: ${{ inputs.plugins || 'auto' }}
         run: |
           mkdir -p .ci
-          scripts/dx node --input-type=module - "$RELEASE_TAG" <<'NODE'
-          import { readFileSync, writeFileSync } from 'node:fs'
-          import { readManifest, requireValue, validVersion } from './scripts/plugin-tools.mjs'
-          const tag = process.argv[2]
-          requireValue(tag.startsWith('v') && validVersion(tag.slice(1)), '发布 Tag 必须是 v 加合法 SemVer')
-          const version = tag.slice(1)
-          requireValue(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(tag) && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version), '镜像标签最长 128 字符且不支持 SemVer 的 + 构建元信息，请使用可发布的版本 Tag')
-          const workspace = readFileSync('Cargo.toml', 'utf8').match(/\[workspace\.package\]([\s\S]*?)(?=\n\[|$)/)?.[1]
-          requireValue(workspace?.match(/^version\s*=\s*"([^"]+)"/m)?.[1] === version, 'Tag 与 workspace.package.version 不一致，请先提交版本更新')
-          const directories = ['plugins/sources/lx', 'plugins/sources/chksz', 'plugins/sources/meting', 'plugins/platforms/musicsdk', 'plugins/services/subsonic', 'plugins/services/fnmusic']
-          for (const directory of directories) requireValue(readManifest(directory).version === version, '六插件清单版本必须与 Tag 和二进制握手版本一致')
-          writeFileSync('.ci/release-version', version)
-          NODE
           git show-ref --verify "refs/tags/$RELEASE_TAG"
-          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
-          version=$(tr -d '\r\n' < .ci/release-version)
-          printf 'tag=%s\nversion=%s\nsha=%s\nimage=ghcr.io/%s\n' "$RELEASE_TAG" "$version" "$(git rev-parse HEAD)" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          if [[ "$version" == *-* ]]; then printf 'prerelease=true\n' >> "$GITHUB_OUTPUT"; else printf 'prerelease=false\n' >> "$GITHUB_OUTPUT"; fi
+          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")"
+          # 自动触发时允许宿主附注标签在正文中声明 plugins=none、all 或指定列表。
+          if [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_TAG" == v* && $(git cat-file -t "refs/tags/$RELEASE_TAG") == tag ]]; then
+            requested=$(git for-each-ref --format='%(contents:body)' "refs/tags/$RELEASE_TAG" | sed -n 's/^plugins=//p')
+            SELECTION=${requested:-auto}
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=main" -H 'Accept: application/vnd.github.raw+json' > .ci/market.json
+          scripts/dx node scripts/release.mjs plan "$RELEASE_TAG" "$SELECTION" .ci/market.json > .ci/plan.json
+          cat .ci/plan.json
+          {
+            printf 'tag=%s\nsha=%s\nimage=ghcr.io/%s\n' "$RELEASE_TAG" "$(git rev-parse HEAD)" "${GITHUB_REPOSITORY,,}"
+            printf 'version=%s\n' "${RELEASE_TAG#v}"
+            jq -r '"host=\(.host)\nprerelease=\(.prerelease)\nplugins=\(.ids|tojson)"' .ci/plan.json
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf '| 插件 | 市场 | 清单 | 改动文件数 | 本次发布 |\n|---|---|---|---|---|\n'
+            jq -r '.report[] | "| \(.id) | \(.previous // "首次发布") | \(.version) | \(if .inputs then .inputs|length else "—" end) | \(if .selected then "是" else "否" end) |"' .ci/plan.json
+          } >> "$GITHUB_STEP_SUMMARY"
 
   checks:
     name: 复用完整 CI 门禁
@@ -74,8 +84,8 @@ jobs:
       contents: read
 
   native:
-    name: 原生 musl 编译、镜像解码与 digest（${{ matrix.arch }}）
-    needs: [prepare, checks]
+    name: 构建选定的原生 musl 二进制（${{ matrix.arch }}）
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +104,8 @@ jobs:
       packages: write
     env:
       RELEASE_ARCH: ${{ matrix.arch }}
+      INCLUDE_HOST: ${{ needs.prepare.outputs.host }}
+      PLUGINS: ${{ needs.prepare.outputs.plugins }}
       RUST_TARGET: ${{ matrix.target }}
     steps:
       - name: 检出精确发布提交
@@ -102,33 +114,41 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       # rust:1.100.0-alpine3.24 原生 musl；不安装宿主工具链、不使用 QEMU 交叉编译。
-      - name: 编译宿主和全部六插件，strip 并验证无动态链接
+      - name: 仅编译选定的生产入口，strip 并验证静态链接
         shell: bash
         run: |
-          # dx 容器以 root 写入；先由 runner 创建 .ci，后续步骤才能在其中建 digests 目录。
           mkdir -p .ci/bin
-          scripts/dx sh -eu -c '
-            target=$1
-            arch=$2
-            rustc -vV | grep -Fx "host: $target"
-            export RUSTFLAGS="-C target-feature=+crt-static"
-            cargo build --locked --release --target "$target" --bins \
-              -p lxsc-host -p lxsc-plugin-lx -p lxsc-plugin-chksz -p lxsc-plugin-meting \
-              -p lxsc-plugin-musicsdk -p lxsc-plugin-subsonic -p lxsc-plugin-fnmusic
-            mkdir -p ".ci/bin/$arch"
-            for name in lxsc lxsc-plugin-lx lxsc-plugin-chksz lxsc-plugin-meting lxsc-plugin-musicsdk lxsc-plugin-subsonic lxsc-plugin-fnmusic; do
-              binary=".ci/bin/$arch/$name"
-              cp "/cache/target/$target/release/$name" "$binary"
-              strip "$binary"
-              file "$binary"
-              readelf -l "$binary" > /tmp/lxsc-program-headers
-              readelf -d "$binary" > /tmp/lxsc-dynamic-section
-              if grep -q INTERP /tmp/lxsc-program-headers || grep -q NEEDED /tmp/lxsc-dynamic-section; then
-                printf "%s\n" "发布二进制必须静态链接：$name" >&2
-                exit 1
-              fi
-            done
-          ' build-release "$RUST_TARGET" "$RELEASE_ARCH"
+          binaries=()
+          args=()
+          if [[ "$INCLUDE_HOST" == true ]]; then
+            binaries+=(lxsc)
+            args+=(-p lxsc-host --bin lxsc)
+          fi
+          while IFS= read -r id; do
+            binaries+=("lxsc-plugin-$id")
+            args+=(-p "lxsc-plugin-$id" --bin "lxsc-plugin-$id")
+          done < <(jq -r '.[]' <<< "$PLUGINS")
+          test "${#binaries[@]}" -gt 0
+          scripts/dx env RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --release --target "$RUST_TARGET" "${args[@]}"
+          scripts/dx sh -eu -s -- "$RUST_TARGET" "$RELEASE_ARCH" "${binaries[@]}" <<'BUILD'
+          target=$1
+          arch=$2
+          shift 2
+          rustc -vV | grep -Fx "host: $target"
+          mkdir -p ".ci/bin/$arch"
+          for name do
+            binary=".ci/bin/$arch/$name"
+            cp "/cache/target/$target/release/$name" "$binary"
+            strip "$binary"
+            file "$binary"
+            readelf -l "$binary" > /tmp/lxsc-program-headers
+            readelf -d "$binary" > /tmp/lxsc-dynamic-section
+            if grep -q INTERP /tmp/lxsc-program-headers || grep -q NEEDED /tmp/lxsc-dynamic-section; then
+              printf '%s\n' "发布二进制必须静态链接 $name" >&2
+              exit 1
+            fi
+          done
+          BUILD
       - name: 保存原生二进制供双架构打包
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -138,14 +158,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: 配置原生 Buildx
+        if: needs.prepare.outputs.host == 'true'
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
       - name: 用本次工作流令牌登录 GHCR
+        if: needs.prepare.outputs.host == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: ci target 复用已验证宿主，发布当前架构 digest
+        if: needs.prepare.outputs.host == 'true'
         id: image
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
@@ -160,10 +183,12 @@ jobs:
           cache-from: type=gha,scope=lxsc-rust-native-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=lxsc-rust-native-${{ matrix.arch }}
       - name: 复验已发布目标架构镜像的 MP3、FLAC 与许可记录
+        if: needs.prepare.outputs.host == 'true'
         env:
           IMAGE_REF: ${{ needs.prepare.outputs.image }}@${{ steps.image.outputs.digest }}
         run: scripts/check-image-audio.sh "$IMAGE_REF"
       - name: 保存通过实际解码的 digest
+        if: needs.prepare.outputs.host == 'true'
         shell: bash
         env:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
@@ -172,6 +197,7 @@ jobs:
           mkdir -p .ci/digests
           printf '%s\n' "$IMAGE_DIGEST" > ".ci/digests/$RELEASE_ARCH.txt"
       - name: 上传架构独立 digest，避免矩阵输出互相覆盖
+        if: needs.prepare.outputs.host == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: digest-${{ matrix.arch }}
@@ -181,8 +207,8 @@ jobs:
           retention-days: 7
 
   publish:
-    name: 双架构插件包、Release 资产与完整镜像标签
-    needs: [prepare, native]
+    name: 通过 CI 后发布选定的双架构产物
+    needs: [prepare, checks, native]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -192,6 +218,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      INCLUDE_HOST: ${{ needs.prepare.outputs.host }}
+      PLUGINS: ${{ needs.prepare.outputs.plugins }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       IMAGE_NAME: ${{ needs.prepare.outputs.image }}
       IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
@@ -200,66 +228,71 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: 汇总 amd64 宿主与六插件
+      - name: 汇总 amd64 发布二进制
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: binaries-amd64
           path: .ci/bin/amd64
-      - name: 汇总 arm64 宿主与六插件
+      - name: 汇总 arm64 发布二进制
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: binaries-arm64
           path: .ci/bin/arm64
       - name: 汇总两份已验证 digest
+        if: needs.prepare.outputs.host == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digest-*
           merge-multiple: true
           path: .ci/digests
-      - name: 每个版本打一个双架构插件包，按真实字节生成索引
+      - name: 按独立版本打包并生成真实索引和校验和
         shell: bash
         run: |
           mkdir -p .ci/release
-          scripts/dx sh -eu -c '
-            version=$1
-            prefix=$2
-            for directory in plugins/sources/lx plugins/sources/chksz plugins/sources/meting plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic; do
-              id=${directory##*/}
-              scripts/package-plugin "$directory" ".ci/release/$id-$version.tar.gz" \
-                --bin "linux-amd64=.ci/bin/amd64/lxsc-plugin-$id" \
-                --bin "linux-arm64=.ci/bin/arm64/lxsc-plugin-$id"
-            done
-            node scripts/generate-plugin-index.mjs --packages .ci/release --base-url "$prefix" \
-              --output plugins/index.json plugins/sources/lx plugins/sources/chksz plugins/sources/meting \
-              plugins/platforms/musicsdk plugins/services/subsonic plugins/services/fnmusic
-            node scripts/generate-plugin-index.mjs --check
-            cp plugins/index.json .ci/release/index.json
-          ' package-release "$RELEASE_VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-          cp .ci/bin/amd64/lxsc .ci/release/lxsc-linux-amd64
-          cp .ci/bin/arm64/lxsc .ci/release/lxsc-linux-arm64
+          gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=main" -H 'Accept: application/vnd.github.raw+json' > .ci/market.json
+          scripts/dx node scripts/release.mjs package "$PLUGINS" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" "$INCLUDE_HOST" .ci/market.json
+          if [[ "$INCLUDE_HOST" == true ]]; then
+            cp .ci/bin/amd64/lxsc .ci/release/lxsc-linux-amd64
+            cp .ci/bin/arm64/lxsc .ci/release/lxsc-linux-arm64
+            cp crates/lxsc-host/assets/web/NOTICE.txt .ci/release/web-NOTICE.txt
+          fi
           cp LICENSE .ci/release/LICENSE
-          cp crates/lxsc-host/assets/web/NOTICE.txt .ci/release/web-NOTICE.txt
-          (cd .ci/release && sha256sum * > SHA256SUMS)
-      - name: 先上传完整草稿 Release，绝不覆盖已经发布的版本资产
+          (cd .ci/release && sha256sum -- * > SHA256SUMS)
+      - name: 仅创建或续传相同范围的草稿
         shell: bash
         run: |
-          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > .ci/is-draft; then
-            test "$(tr -d '\r\n' < .ci/is-draft)" = true || { printf '%s\n' '该版本已经发布，禁止覆盖；请使用新的版本 Tag。' >&2; exit 1; }
+          test "$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")" = "$RELEASE_SHA"
+          if gh release view "$RELEASE_TAG" --json isDraft,assets > .ci/draft.json; then
+            jq -e '.isDraft' .ci/draft.json
+            while IFS= read -r asset; do
+              [[ "$asset" != */* && -f ".ci/release/$asset" ]] || { echo '草稿含计划外资产，请核对发布范围。' >&2; exit 1; }
+            done < <(jq -r '.assets[].name' .ci/draft.json)
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "lxsc $RELEASE_TAG" \
-              --notes '纯 Rust 宿主与六个独立原生插件。宿主二进制分别提供 linux-amd64 / linux-arm64；每个插件包同时包含两种架构。index.json 的下载地址、SHA-256 和 size 来自本次真实产物。镜像不预装插件，首次启动请设置至少 12 字符的 LXSC_ADMIN_PASSWORD 并访问 /web/。'
+            title="lxsc $RELEASE_TAG"
+            if [[ "$INCLUDE_HOST" == false ]]; then title="$RELEASE_TAG"; fi
+            {
+              git for-each-ref --format='%(contents:subject)' "refs/tags/$RELEASE_TAG"
+              printf '\n支持 Linux amd64 和 arm64。\n\n'
+              if [[ "$INCLUDE_HOST" == true ]]; then printf '宿主版本 %s\n\n' "$RELEASE_VERSION"; fi
+              jq -r --arg tag "$RELEASE_TAG" '.plugins[] | .id as $id | .versions[] | select(.url | contains("/download/" + $tag + "/")) | "- \($id) \(.version)"' .ci/release/index.json
+            } > .ci/notes.md
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$title" --notes-file .ci/notes.md
           fi
           gh release upload "$RELEASE_TAG" .ci/release/* --clobber
       - name: 配置 Buildx 合并原生镜像，不运行 QEMU
+        if: needs.prepare.outputs.host == 'true'
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
       - name: 登录 GHCR
+        if: needs.prepare.outputs.host == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: 仅在两架构都通过解码后发布 linux/amd64、linux/arm64 标签
+        if: needs.prepare.outputs.host == 'true'
         shell: bash
         run: |
           amd64=$(tr -d '\r\n' < .ci/digests/amd64.txt)
@@ -269,20 +302,17 @@ jobs:
           if [[ "$IS_PRERELEASE" == false ]]; then tags+=(-t "$IMAGE_NAME:latest"); fi
           docker buildx imagetools create "${tags[@]}" "$IMAGE_NAME@$amd64" "$IMAGE_NAME@$arm64"
           docker buildx imagetools inspect "$IMAGE_NAME:$RELEASE_TAG" --raw | jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort == ["amd64", "arm64"]'
-      - name: 发布完整 Release；预发布版本不更新 latest
+      - name: 发布 Release，仅稳定宿主设为 Latest
         shell: bash
         run: |
-          if [[ "$IS_PRERELEASE" == true ]]; then
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease=true --latest=false
-          else
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=true
-          fi
+          latest=false
+          if [[ "$INCLUDE_HOST" == true && "$IS_PRERELEASE" == false ]]; then latest=true; fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$IS_PRERELEASE" --latest="$latest"
 
   index-main:
-    name: 将发布索引直接合入 main 默认索引
+    name: 合并本次稳定插件版本到 main 市场索引
     needs: [prepare, publish]
-    # 预发布索引作为 Release 资产使用，不自动进入稳定官方市场。
-    if: needs.prepare.outputs.prerelease == 'false'
+    if: needs.prepare.outputs.prerelease == 'false' && needs.prepare.outputs.plugins != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -290,57 +320,23 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      PLUGINS: ${{ needs.prepare.outputs.plugins }}
     steps:
-      - name: 检出 main 获取索引合并工具，不保留写入凭据
+      - name: 使用与打包相同的索引工具
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - name: 确认 main 已切换到 Rust 布局
-        id: ready
-        shell: bash
-        run: |
-          if [[ -f Cargo.toml && -f scripts/plugin-tools.mjs && -f plugins/index.json ]]; then
-            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'ready=false\n' >> "$GITHUB_OUTPUT"
-            printf '%s\n' '::warning::main 尚未合入 Rust 重写；请先使用本次 Release 的 index.json，合并重写后再更新默认索引。'
-          fi
-      # 宿主默认读取 main/plugins/index.json；发布后直接提交 main，不经 PR。
-      # 用文件 sha 做乐观并发：期间 main 上的索引被改动时重新合并再提交。若日后为 main 开启分支保护，需放行 Actions。
-      - name: 下载已公开的真实 Release 索引，合并后直接提交 main
-        if: steps.ready.outputs.ready == 'true'
+      - name: 下载公开索引，按最新文件 SHA 合并并提交
         shell: bash
         run: |
           mkdir -p .ci/published
           gh release download "$RELEASE_TAG" --pattern index.json --dir .ci/published
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           for attempt in 1 2 3; do
-            rm -f .ci/index-update.json
             gh api "repos/$GITHUB_REPOSITORY/contents/plugins/index.json?ref=main" > .ci/index-file.json
-            scripts/dx node --input-type=module - "$RELEASE_TAG" <<'NODE'
-          import { readFileSync, writeFileSync } from 'node:fs'
-          import { requireValue, validateIndex } from './scripts/plugin-tools.mjs'
-          const file = JSON.parse(readFileSync('.ci/index-file.json', 'utf8'))
-          const original = Buffer.from(file.content, 'base64').toString('utf8')
-          const current = validateIndex(JSON.parse(original))
-          const published = validateIndex(JSON.parse(readFileSync('.ci/published/index.json', 'utf8')))
-          for (const next of published.plugins) {
-            const previous = current.plugins.find(plugin => plugin.id === next.id)
-            if (!previous) { current.plugins.push(next); continue }
-            requireValue(previous.kind === next.kind, '同 id 插件 kind 不能改变')
-            for (const version of next.versions) {
-              const existing = previous.versions.find(item => item.version === version.version && item.protocol === version.protocol)
-              if (existing) requireValue(existing.sha256 === version.sha256 && existing.size === version.size && existing.url === version.url, '已经发布的同版本资产不能替换')
-              else previous.versions.push(version)
-            }
-            previous.name = next.name; previous.description = next.description
-          }
-          validateIndex(current)
-          const serialized = `${JSON.stringify(current, null, 2)}\n`
-          // 重跑时索引已包含本次版本，不再产生空提交。
-          if (serialized !== original) writeFileSync('.ci/index-update.json', JSON.stringify({ message: `ci: 更新 ${process.argv[2]} 官方插件索引`, branch: 'main', sha: file.sha, content: Buffer.from(serialized).toString('base64') }))
-          NODE
-            if [[ ! -f .ci/index-update.json ]]; then
+            scripts/dx node scripts/release.mjs merge "$PLUGINS" "$base" "$RELEASE_TAG" > .ci/index-update.json
+            if [[ ! -s .ci/index-update.json ]]; then
               printf '%s\n' 'main 默认索引已包含本次发布的版本。' >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi

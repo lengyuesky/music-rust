@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.ref || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -37,7 +37,7 @@ jobs:
       - name: 检出源码，不保留写入凭据
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: 源码树不得包含 node_modules
         shell: bash
@@ -71,15 +71,14 @@ jobs:
       # --check 内部依次运行严格 vue-tsc --noEmit、vitest 和 Vite，再比较嵌入产物。
       - name: 前端严格类型、单元测试与嵌入 SPA 产物一致性
         run: web/rebuild --check
-      - name: 官方索引与全部六份清单的协议、字段和目录身份校验
+      - name: 校验官方索引、目录、插件清单和独立 Cargo 版本
         run: |
-          scripts/dx node scripts/generate-plugin-index.mjs --check plugins/index.json \
-            plugins/sources/lx plugins/sources/chksz plugins/sources/meting plugins/platforms/musicsdk \
-            plugins/services/subsonic plugins/services/fnmusic
+          scripts/dx node scripts/generate-plugin-index.mjs --check
+          scripts/dx node scripts/release.mjs check
       - name: 构建真实宿主供索引解析回归使用
         run: scripts/dx cargo build --locked -p lxsc-host --bin lxsc
-      - name: 单架构兼容、双架构打包与真实宿主索引解析回归
-        run: scripts/dx env LXSC_HOST_BINARY=/cache/target/debug/lxsc node --test scripts/plugin-tools.test.mjs
+      - name: 独立发版、变更检测、打包和真实宿主索引解析回归
+        run: scripts/dx env LXSC_HOST_BINARY=/cache/target/debug/lxsc node --test scripts/*.test.mjs
       - name: 检查结束后源码与提交产物仍保持干净
         shell: bash
         run: |

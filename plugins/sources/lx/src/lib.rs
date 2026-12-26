@@ -25,6 +25,7 @@ use lxsc_plugin_sdk::{
 };
 use serde_json::{Value, json};
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PRELUDE: &str = include_str!("../assets/prelude.js");
 const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 

@@ -72,7 +72,7 @@ async fn 联调兜底插件辅助进程() -> Result<()> {
     if let Ok(base) = env::var(CHKSZ_ENV) {
         ensure!(base == CHKSZ_BASE, "辅助进程只能使用固定离线基址");
         ensure!(env::var("LXSC_PLUGIN_ID")? == "chksz", "辅助进程身份错误");
-        lxsc_plugin_sdk::run_source(env!("CARGO_PKG_VERSION"), ChkszPlugin::with_base_url(base))
+        lxsc_plugin_sdk::run_source(lxsc_plugin_chksz::VERSION, ChkszPlugin::with_base_url(base))
             .await?;
     }
     Ok(())

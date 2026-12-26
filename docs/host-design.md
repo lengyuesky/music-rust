@@ -186,6 +186,6 @@ SQLite 使用 WAL，开启外键；所有字段实际定义以 `migrations/0001_
 
 生产 Dockerfile 的 Rust builder 和 FFmpeg builder 在目标架构运行，musl 静态宿主与最小 LGPL 解码器进入 Alpine 3.24 运行层，uid 1000、`/data` 卷、端口 8080、`wget /healthz` 健康检查。运行层绝不预装插件；`ci` target 直接拷贝 `.ci/bin/${TARGETARCH}/lxsc`，不触发无关源码 builder。
 
-CI 统一通过容器执行格式、严格 Clippy、全 workspace 测试、JS/网页产物一致性和索引/清单/工具回归。Release 先核对 Tag、workspace 与六插件版本，两个原生 runner 分别构建和实际解码验证镜像，汇总六个双架构包及两个宿主二进制，上传真实索引/校验和/许可，最后合并 `linux/amd64,linux/arm64` 标签。稳定发布后直接把版本合入 main 的官方索引，不填未发布 URL 或伪造摘要。
+CI 统一通过容器执行格式、严格 Clippy、全 workspace 测试、JS/网页产物一致性和索引/清单/工具回归。宿主与插件独立维护版本。Release 按标签和插件生产依赖的改动确定构建范围，核对插件各自的 Cargo 版本与清单。两个原生 runner 分别构建选定产物，宿主发布还需验证镜像解码并合并 `linux/amd64,linux/arm64` 标签。稳定发布后只将本次新增的真实插件版本合入 main 的官方索引。详见 [选择发布范围](../README.md#选择发布范围)。
 
 库结构调整应新增经过协调的正式迁移，不在已投入使用的版本 1 初始 SQL 上悄悄修改。历史并行开发曾合并初始迁移，已处于版本 1 的数据不会自动重跑；测试使用新的临时数据目录，不能删除有价值的数据来绕过迁移。

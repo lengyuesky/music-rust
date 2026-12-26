@@ -1,0 +1,35 @@
+name: 主分支宿主镜像构建
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 在进入 docker.yml 的并发组前判断，避免纯插件推送取消上一次宿主构建。
+jobs:
+  changes:
+    name: 检查宿主镜像输入
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/docker-changes.py "$BEFORE" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml

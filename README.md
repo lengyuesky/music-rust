@@ -6,7 +6,7 @@
 
 生产镜像支持 `linux/amd64`、`linux/arm64`，只包含宿主和最小静态 FFmpeg，**不预装任何插件**。插件由管理员在 `/web/` 市场安装、上传可信插件包，或放入数据目录作本地测试。
 
-> 这是纯 Rust 插件化版本，不兼容早期 Go 版数据库和旧的 SDK worker 等配置。请使用新的数据目录，不要直接挂载有价值的旧库。`main` 分支已通过 GitHub Actions 自动构建并推送 `ghcr.io/lengyuesky/music-rust:latest` 双架构镜像；首个正式 Release 发布前，官方插件索引仅有插件介绍（`versions: []`），没有伪造哈希或占位下载链接，此时请使用下文的本地插件打包与手工测试流程安装插件。
+> 这是纯 Rust 插件化版本，不兼容早期 Go 版数据库和旧的 SDK worker 等配置。请使用新的数据目录，不要直接挂载有价值的旧库。`main` 分支已通过 GitHub Actions 自动构建并推送 `ghcr.io/lengyuesky/music-rust:latest` 双架构镜像。官方插件在网页市场独立发布与升级。
 
 ## Docker Compose：5 分钟部署
 
@@ -39,8 +39,8 @@ docker compose logs -f lxsc
 
 容器镜像统一发布到 GitHub Container Registry（`ghcr.io/lengyuesky/music-rust`），同时支持 `linux/amd64` 与 `linux/arm64`：
 
-- `latest` / `main` / `sha-<7位哈希>`：推送到 `main` 分支或手动触发[容器构建工作流](.github/workflows/docker.yml)时自动构建并更新。
-- `vX.Y.Z` / `X.Y.Z`：打版本 Tag 触发 [Release 工作流](.github/workflows/release.yml)时与双架构插件包一并发布（正式版同步更新 `latest`，预发布不更新 `latest`）。
+- `latest` / `main` / `sha-<7位哈希>`：推送影响宿主镜像的改动到 `main` 分支或手动触发[容器构建工作流](.github/workflows/docker.yml)时自动构建并更新。
+- `vX.Y.Z` / `X.Y.Z`：由宿主标签触发 [Release 工作流](.github/workflows/release.yml)，稳定宿主同时更新 `latest`。`plugin-<ID>-vX.Y.Z` 标签只发布指定插件。
 
 ```sh
 # 跟随 main 分支最新构建镜像（docker-compose.yml 默认值）
@@ -196,7 +196,7 @@ LXSC_DX_SLOT=p1 scripts/dx node scripts/generate-plugin-index.mjs \
   --packages .ci/release --base-url "$RELEASE_DOWNLOAD_PREFIX" \
   --output .ci/release/index.json plugins/sources/lx
 LXSC_DX_SLOT=p1 scripts/dx node scripts/generate-plugin-index.mjs --check
-LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
+LXSC_DX_SLOT=p1 scripts/dx node --test scripts/*.test.mjs
 ```
 
 打包校验协议、清单、目标入口、普通文件与大小限制，使用固定元数据的 ustar/gzip，保留 `NOTICE`、`LICENSE`、`licenses/`、`resources/` 和已有 vendor 修改说明，不把源码或 `node_modules` 塞进包。索引工具从包内清单和实际压缩字节生成一个 `url` / `sha256` / `size`，官方索引模式拒绝单架构包。
@@ -204,10 +204,28 @@ LXSC_DX_SLOT=p1 scripts/dx node --test scripts/plugin-tools.test.mjs
 ### CI / 容器构建 / Release
 
 - [CI](.github/workflows/ci.yml)：PR、`main` / `rust-rewrite` push，或无输入的手动 `workflow_dispatch`；格式、严格 Clippy、全工作区测试（含 FFmpeg）、两份 JS 桥和 SPA 产物一致性、全部清单与索引校验、打包工具与真实宿主解析回归。
-- [容器镜像构建](.github/workflows/docker.yml)：`main` 分支推送（自动跳过纯文档与索引更新）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。构建与 CI 并行，构建只按 digest 推送；两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验，并且同一完整提交 SHA、分支为 `main` 的最新 push 或手动 `workflow_dispatch` CI 尝试成功后，才合并发布双架构清单的 `latest`、`main`、`sha-<短哈希>` 及可选自定义标签，不重复运行 CI。机器人索引提交等没有自动 CI 的情况，先在 `main` 手动运行上述检查工作流，通过后再重跑门禁；API 查询或解析故障仅警告重试，不放行，也不计入确认缺少运行的发现时限。其他分支手动构建跳过该门禁。
-- [Release](.github/workflows/release.yml)：`v*` Tag 或手动指定已有 Tag；先强制 Tag 与 workspace / 六插件版本一致，再复用完整 CI。镜像 Tag 最长 128 字符，不支持 SemVer 的 `+` 构建元信息。在 `ubuntu-latest` 的 amd64 与 `ubuntu-24.04-arm` 的 arm64 原生 runner 上使用 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`，strip 并检查无解释器 / 动态库依赖。
-- 发布两个宿主二进制、六个双架构插件包、`SHA256SUMS`、`index.json` 及许可；`Dockerfile --target ci` 从 `.ci/bin/${TARGETARCH}/lxsc` 复用宿主，不重复编译。两个架构的镜像 digest 都经过 MP3 / FLAC 实际解码后才合并标签，不依赖 QEMU。
-- 已公开的版本不覆盖，只能续传草稿或发布新 Tag。稳定 Release 发布后由 `github-actions[bot]` 直接把版本合入 `main/plugins/index.json`，不经 PR。
+- [容器镜像构建](.github/workflows/docker.yml)：[主分支推送检查](.github/workflows/docker-push.yml)确认镜像输入变化（纯文档、索引、插件源码及仅插件包版本变化跳过）或手动 `workflow_dispatch`（支持附加自定义标签及控制是否更新 `latest`）；在 `ubuntu-latest`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 runner 上使用 `Dockerfile` 并行编译并启用 BuildKit GHA 缓存，不依赖 QEMU。构建与 CI 并行，构建只按 digest 推送；两架构 digest 均通过 `scripts/check-image-audio.sh` 完成 MP3 / FLAC 真实解码与许可复验，并且同一完整提交 SHA、分支为 `main` 的最新 push 或手动 `workflow_dispatch` CI 尝试成功后，才合并发布双架构清单的 `latest`、`main`、`sha-<短哈希>` 及可选自定义标签，不重复运行 CI。机器人索引提交等没有自动 CI 的情况，先在 `main` 手动运行上述检查工作流，通过后再重跑门禁；API 查询或解析故障仅警告重试，不放行，也不计入确认缺少运行的发现时限。其他分支手动构建跳过该门禁。
+- [Release](.github/workflows/release.yml) 在两个原生 Linux runner 上分别构建 amd64 与 arm64 静态 musl 产物。发布前必须通过同一提交的完整 CI。宿主发布还会校验镜像解码，合并双架构标签。标签最长 128 字符，版本使用不带 `+` 构建元信息的 SemVer。
+
+#### 选择发布范围
+
+宿主版本由根 `Cargo.toml` 的 `workspace.package.version` 控制。每个插件在自己的 `Cargo.toml` 和 `plugin.json` 声明相同版本，并同步提交 `Cargo.lock`。可在含发布标签的完整检出中预览本次改动与选包结果。
+
+```sh
+LXSC_DX_SLOT=p1 scripts/dx node scripts/release.mjs plan plugins-preview auto
+LXSC_DX_SLOT=p1 scripts/dx node scripts/release.mjs plan plugin-musicsdk-v0.1.2
+```
+
+| 发布范围 | 触发方式 |
+| --- | --- |
+| 单插件 | 推送 `plugin-<ID>-v<插件版本>`，例如 `plugin-musicsdk-v0.1.2`。 |
+| 批量插件 | 推送 `plugins-<批次名>` 后手动运行 Release，填写该标签和 `plugins`，例如 `lx,meting`。 |
+| 宿主 | 推送 `v<宿主版本>`，默认按 `auto` 同时发布符合条件的插件。仅发布宿主时在附注标签正文单独写一行 `plugins=none`。 |
+| 全量 | 在宿主附注标签正文写 `plugins=all`，或在批量发布时填写 `all`。所有插件都需具备可发布的新版本。 |
+
+`auto` 将插件与市场中各自的上次稳定标签比较，检查源码、资源、共享生产依赖及构建输入。只有首次发布或包含实际改动且提升版本的插件才入选。手动运行也可对已有标签指定 `auto`、`all`、`none`（仅宿主）或逗号分隔的插件 ID。显式选择的任一版本不合格时整批中止。预发布插件使用单插件预发布标签，或与预发布宿主一起发布。
+
+每个插件包同时包含两种架构。插件独立发布只提供本批插件的 `index.json`，宿主发布提供完整市场快照，复用历史包地址。稳定发布后自动合并本批新增版本到 `main/plugins/index.json`。相同版本的已公开资产受保护，重试时可续传草稿。
 
 复验最小运行镜像：`LXSC_DX_SLOT=p1 scripts/check-image-audio.sh <镜像>`。它只生成本地合成音频、使用自动删除的临时容器，不删除调用方镜像。开发时不要执行 Docker prune 或 `scripts/dx --clean`，不要删除其它工作树正在使用的共享镜像 / 卷；只精准回收自己创建的临时资源。
 

@@ -17,6 +17,7 @@ use lxsc_plugin_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SDK_BUNDLE: &str = include_str!("../assets/sdk.bundle.js");
 const PLATFORMS: [&str; 5] = ["wy", "tx", "kw", "kg", "mg"];
 

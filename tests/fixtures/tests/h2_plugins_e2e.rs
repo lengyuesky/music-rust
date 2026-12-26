@@ -98,7 +98,7 @@ async fn repository() -> Result<Repository> {
     for version in ["0.1.0", "0.2.0", "0.3.0", "0.4.0"] {
         service.version = version.into();
         let name = format!("service-{version}.tar.gz");
-        // 0.4.0 包故意放固定握手版本 0.1.0 的二进制，用真实协议失败验证回滚。
+        // 0.4.0 包故意使用版本不同的 fixture-service 二进制，用真实握手失败验证回滚。
         let binary = if version == "0.4.0" {
             env!("CARGO_BIN_EXE_fixture-service")
         } else {

@@ -5,5 +5,5 @@ use lxsc_plugin_sdk::run_source;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    run_source(env!("CARGO_PKG_VERSION"), ChkszPlugin::default()).await
+    run_source(lxsc_plugin_chksz::VERSION, ChkszPlugin::default()).await
 }

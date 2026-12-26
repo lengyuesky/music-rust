@@ -23,6 +23,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Request, Url, header};
 use serde_json::Value;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 正式可执行文件的固定基址，不从设置、实例字段或环境变量读取。
 pub const DEFAULT_BASE_URL: &str = "https://api.chksz.com";
 const MAX_RESPONSE_BYTES: usize = 1 << 20;
@@ -99,7 +100,7 @@ impl SourcePlugin for ChkszPlugin {
             meta: InstanceMeta {
                 name: Some("ChKSz API".into()),
                 description: Some("只为网易云、QQ 音乐和酷狗提供兜底播放地址".into()),
-                version: Some(env!("CARGO_PKG_VERSION").into()),
+                version: Some(VERSION.into()),
                 homepage: Some(DEFAULT_BASE_URL.into()),
                 ..InstanceMeta::default()
             },
