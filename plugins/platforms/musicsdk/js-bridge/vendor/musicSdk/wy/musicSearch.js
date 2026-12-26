@@ -1,90 +1,56 @@
-// lxsc Rust 插件修改标记（2026-12-02）：本文件已修改，具体内容见 js-bridge/vendor/PATCHES.md。
+// lxsc Rust 插件修改标记（2026-12-26）：单曲改用云搜索，详见 js-bridge/vendor/PATCHES.md。
 // lxsc 修改标记（2026-09-06 补记）：在歌曲结果中补充歌手 ID；详见 js-bridge/vendor/PATCHES.md。
-// import { httpFetch } from '../../request'
-// import { weapi } from './utils/crypto'
 import { formatPlayTime } from '../../index'
-// import musicDetailApi from './musicDetail'
 import { eapiRequest } from './utils/index'
 import { buildQualitys } from './quality'
 
+function toSearchTrack(item) {
+  // 保留无效条目的位置，Rust 会过滤它们，并在缺少总数时按原始页长判断是否还有下一页。
+  if (typeof item?.id !== 'number' && typeof item?.id !== 'string') return null
+  if (typeof item.name !== 'string') return null
+  const artists = Array.isArray(item.ar)
+    ? item.ar.filter(artist => typeof artist?.name === 'string' && artist.name.trim())
+    : []
+  const { types, _types } = buildQualitys(item, item.privilege)
+  return {
+    singer: artists.map(artist => artist.name).join('、'),
+    singerId: artists[0]?.id,
+    name: item.name,
+    albumName: item.al?.name,
+    albumId: item.al?.id,
+    source: 'wy',
+    interval: formatPlayTime((item.dt ?? 0) / 1000),
+    songmid: item.id,
+    img: item.al?.picUrl,
+    lrc: null,
+    types,
+    _types,
+    typeUrl: {},
+  }
+}
+
 export default {
   limit: 30,
-  total: 0,
-  page: 0,
-  allPage: 1,
-  musicSearch(str, page, limit) {
-    // const searchRequest = eapiRequest('/api/cloudsearch/pc', {
-    //   s: str,
-    //   type: 1, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1004: MV, 1006: 歌词, 1009: 电台, 1014: 视频
-    //   limit,
-    //   total: page == 1,
-    //   offset: limit * (page - 1),
-    // })
-    const searchRequest = eapiRequest('/api/search/song/list/page', {
-      keyword: str,
-      needCorrect: '1',
-      channel: 'typing',
-      offset: limit * (page - 1),
-      scene: 'normal',
-      total: page == 1,
+  async search(str, page = 1, limit = this.limit) {
+    const { body } = await eapiRequest('/api/cloudsearch/pc', {
+      s: str,
+      type: 1, // 单曲
       limit,
-    })
-    return searchRequest.promise.then(({ body }) => body)
-  },
-  getSinger(singers) {
-    let arr = []
-    singers.forEach(singer => {
-      arr.push(singer.name)
-    })
-    return arr.join('、')
-  },
-  handleResult(rawList) {
-    // console.log(rawList)
-    if (!rawList) return []
-    return rawList.map(item => {
-      item = item.baseInfo.simpleSongData
-      const { types, _types } = buildQualitys(item, item.privilege)
+      total: page === 1,
+      offset: limit * (page - 1),
+    }).promise
+    if (body?.code !== 200 || !body.result) throw new Error('平台搜索响应无效')
 
-      return {
-        singer: this.getSinger(item.ar),
-        singerId: item.ar?.[0]?.id,
-        name: item.name,
-        albumName: item.al.name,
-        albumId: item.al.id,
-        source: 'wy',
-        interval: formatPlayTime(item.dt / 1000),
-        songmid: item.id,
-        img: item.al.picUrl,
-        lrc: null,
-        types,
-        _types,
-        typeUrl: {},
-      }
-    })
-  },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-    if (limit == null) limit = this.limit
-    return this.musicSearch(str, page, limit).then(result => {
-      // console.log(result)
-      if (!result || result.code !== 200) throw new Error('平台搜索响应无效')
-      let list = this.handleResult(result.data.resources || [])
-      // console.log(list)
-
-      if (list == null) throw new Error('平台搜索响应无效')
-
-      this.total = result.data.totalCount || 0
-      this.page = page
-      this.allPage = Math.ceil(this.total / this.limit)
-
-      return {
-        list,
-        allPage: this.allPage,
-        limit: this.limit,
-        total: this.total,
-        source: 'wy',
-      }
-      // return result.data
-    })
+    const { songs, songCount: total } = body.result
+    // 零命中时平台可能只返回 songCount。
+    const rows = songs ?? (total === 0 || total === '0' ? [] : null)
+    if (!Array.isArray(rows)) throw new Error('平台搜索列表无效')
+    return {
+      list: rows.map(toSearchTrack),
+      allPage: total == null ? null : Math.ceil(total / limit),
+      limit,
+      total,
+      source: 'wy',
+    }
   },
 }

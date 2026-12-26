@@ -73,6 +73,10 @@ Rust 侧只声明原生能力：歌手/专辑搜索仅 wy、tx；歌手详情/�
 | `musicSdk/kg/songList.js` | 接受直接传入的 collection/gcid ID，gcid 先解码再读取全局歌单，解码结果缺失或为空时明确 not_found；special 页 302/404 明确 not_found，非文本响应不调用 match；曲目缺失 audio_info 时跳过，缺失 album_info 时保留其余字段。 |
 | `musicSdk/mg/songList.js` | 曲目及资料接口的 200002、成功资料响应缺失 data 明确 not_found；其他无效曲目或资料响应仍为平台错误，不把服务端错误误报为歌单不存在；防御缺失 songList、封面和播放次数。 |
 
+## 网易云单曲搜索修复（2026-12-26）
+
+`musicSdk/wy/musicSearch.js` 与歌手、专辑搜索共用 `/api/cloudsearch/pc`，单曲使用 `type=1`，按请求页长计算偏移。读取 `result.songs` 和 `songCount`，允许零命中时省略列表。缺少歌手和专辑时保留曲目，缺少总数时保留原始页长供 Rust 判断下一页。每页仅请求一次，业务失败和异常响应继续向宿主报错。
+
 ## 可复现产物与摘要
 
 `../rebuild` 通过 Docker 安装锁定版本依赖到容器卷 `/cache/node/lxsc-musicsdk-bundle`，源码树不生成 node_modules。它生成 `assets/sdk.bundle.js`、输入清单、npm 完整许可证与 [`licenses/vendor-provenance.json`](../../licenses/vendor-provenance.json)。`--check` 逐字节比较这些提交产物，不覆盖源码树产物。

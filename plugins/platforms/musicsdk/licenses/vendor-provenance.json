@@ -4,7 +4,7 @@
   "referenceRepository": "https://github.com/XCQ0607/lxserver",
   "referenceRevision": "64f4bf24143d26c2a03b86bb0abd16919189b7a8",
   "note": "Go 审计摘要按其原规则排除补记标记；currentSha256 则覆盖本插件完整文件，两者不冒充同一次审计。",
-  "bundleSha256": "e39a2ded20700dee7eb6005c2aa02239932a98d5333e2c0c41efd7a7a1aa9a99",
+  "bundleSha256": "48d4d2255239f48668626f6a991c5265a35540da886da0952a51c3522ca63937",
   "files": [
     {
       "path": "js-bridge/prelude/sdk.js",
@@ -425,7 +425,7 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/wy/musicSearch.js",
-      "currentSha256": "8875033a02d835d5ac4be5007afc84ef8fab03af161dbda4b937bb32478cc3f7",
+      "currentSha256": "b8116749408ddaddc26f6c01a7927b64ad395ed280fb026d0eff0fce4c3e06f0",
       "goArchiveSha256": "12e247a6afefc4e986d3977410fab9cf2283f4997416a33799baf4273737a3b1",
       "referencePath": "src/modules/utils/musicSdk/wy/musicSearch.js",
       "referenceSha256": "7c321e3ec6087ac701153773fe85409a321fea65b7190b7ee7a5e2cf3501f9e2"

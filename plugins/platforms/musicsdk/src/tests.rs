@@ -627,7 +627,7 @@ fn search_reply(platform: &str) -> Reply {
     match platform {
         "wy" => Reply::json(
             "/eapi/batch",
-            json!({"code":200,"data":{"resources":[{"baseInfo":{"simpleSongData":wy_song(123)}}],"totalCount":7}}),
+            json!({"code":200,"result":{"songs":[wy_song(123)],"songCount":7}}),
         ),
         "tx" => Reply::json(
             "musicu.fcg",
@@ -691,6 +691,75 @@ macro_rules! real_search {
     )+ };
 }
 real_search!(网易云真实搜索 => "wy", qq真实搜索 => "tx", 酷我真实搜索 => "kw", 酷狗真实搜索 => "kg", 咪咕真实搜索 => "mg");
+
+#[tokio::test]
+async fn 网易云单曲搜索保留有效曲目和缺少总数时的原始分页() {
+    let http = Http::new().await;
+    let env = environment(&http).await;
+    http.push(Reply::json(
+        "/eapi/batch",
+        json!({"code":200,"result":{"songs":[
+            wy_song(123), null,
+            {"id":124,"name":"第二首","ar":[null,{"id":43,"name":"歌手乙"}],"al":null},
+            {"id":125,"name":"第三首"}
+        ]}}),
+    ));
+    let page = operation(&env, "wy")
+        .search_tracks(SearchRequest {
+            query: "落花雨".into(),
+            page: 2,
+            limit: 4,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, None);
+    assert!(page.has_more);
+    let keys: Vec<_> = page.items.iter().map(|track| track.key.as_str()).collect();
+    assert_eq!(keys, ["123", "124", "125"]);
+    assert_eq!(
+        page.items[0].album.as_ref().unwrap().id.as_deref(),
+        Some("77")
+    );
+    assert_eq!(page.items[1].artists[0].id.as_deref(), Some("43"));
+    assert!(page.items[1].album.is_none());
+    assert_eq!(page.items[2].artists[0].name, "未知歌手");
+    assert_eq!(http.count(), 1);
+    http.drained();
+}
+
+#[tokio::test]
+async fn 网易云单曲搜索区分零命中和无效响应并且只请求一次() {
+    let http = Http::new().await;
+    let env = environment(&http).await;
+    for result in [json!({"songCount":0}), json!({"songCount":0,"songs":[]})] {
+        http.push(Reply::json(
+            "/eapi/batch",
+            json!({"code":200,"result":result}),
+        ));
+        let page = operation(&env, "wy").search_tracks(search()).await.unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.total, Some(0));
+        assert!(!page.has_more);
+    }
+    let failures = [
+        json!({"code":400,"data":null}),
+        json!({"code":200,"result":{"songCount":1}}),
+        json!({"code":200,"result":{"songs":{}}}),
+        json!({"code":200,"result":{"songs":[null,{}]}}),
+        json!({"code":200,"result":{"songs":[{"id":"0","name":"无效键"},{"id":"bad/key","name":"无效键"}]}}),
+    ];
+    for body in &failures {
+        http.push(Reply::json("/eapi/batch", body.clone()));
+        let error = operation(&env, "wy")
+            .search_tracks(search())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Upstream);
+    }
+    assert_eq!(http.count(), 2 + failures.len());
+    http.drained();
+}
+
 macro_rules! real_track {
     ($($name:ident => $platform:literal),+ $(,)?) => { $(
         #[tokio::test] async fn $name() {

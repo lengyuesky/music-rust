@@ -7096,70 +7096,49 @@ ${result.lyric}`;
   };
 
   // vendor/musicSdk/wy/musicSearch.js
+  function toSearchTrack(item) {
+    if (typeof item?.id !== "number" && typeof item?.id !== "string") return null;
+    if (typeof item.name !== "string") return null;
+    const artists = Array.isArray(item.ar) ? item.ar.filter((artist) => typeof artist?.name === "string" && artist.name.trim()) : [];
+    const { types, _types } = buildQualitys2(item, item.privilege);
+    return {
+      singer: artists.map((artist) => artist.name).join("\u3001"),
+      singerId: artists[0]?.id,
+      name: item.name,
+      albumName: item.al?.name,
+      albumId: item.al?.id,
+      source: "wy",
+      interval: formatPlayTime((item.dt ?? 0) / 1e3),
+      songmid: item.id,
+      img: item.al?.picUrl,
+      lrc: null,
+      types,
+      _types,
+      typeUrl: {}
+    };
+  }
   var musicSearch_default4 = {
     limit: 30,
-    total: 0,
-    page: 0,
-    allPage: 1,
-    musicSearch(str, page, limit) {
-      const searchRequest = eapiRequest2("/api/search/song/list/page", {
-        keyword: str,
-        needCorrect: "1",
-        channel: "typing",
-        offset: limit * (page - 1),
-        scene: "normal",
-        total: page == 1,
-        limit
-      });
-      return searchRequest.promise.then(({ body }) => body);
-    },
-    getSinger(singers) {
-      let arr = [];
-      singers.forEach((singer) => {
-        arr.push(singer.name);
-      });
-      return arr.join("\u3001");
-    },
-    handleResult(rawList) {
-      if (!rawList) return [];
-      return rawList.map((item) => {
-        item = item.baseInfo.simpleSongData;
-        const { types, _types } = buildQualitys2(item, item.privilege);
-        return {
-          singer: this.getSinger(item.ar),
-          singerId: item.ar?.[0]?.id,
-          name: item.name,
-          albumName: item.al.name,
-          albumId: item.al.id,
-          source: "wy",
-          interval: formatPlayTime(item.dt / 1e3),
-          songmid: item.id,
-          img: item.al.picUrl,
-          lrc: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
-    },
-    search(str, page = 1, limit, retryNum = 0) {
-      if (++retryNum > 3) return Promise.reject(new Error("try max num"));
-      if (limit == null) limit = this.limit;
-      return this.musicSearch(str, page, limit).then((result) => {
-        if (!result || result.code !== 200) throw new Error("\u5E73\u53F0\u641C\u7D22\u54CD\u5E94\u65E0\u6548");
-        let list = this.handleResult(result.data.resources || []);
-        if (list == null) throw new Error("\u5E73\u53F0\u641C\u7D22\u54CD\u5E94\u65E0\u6548");
-        this.total = result.data.totalCount || 0;
-        this.page = page;
-        this.allPage = Math.ceil(this.total / this.limit);
-        return {
-          list,
-          allPage: this.allPage,
-          limit: this.limit,
-          total: this.total,
-          source: "wy"
-        };
-      });
+    async search(str, page = 1, limit = this.limit) {
+      const { body } = await eapiRequest2("/api/cloudsearch/pc", {
+        s: str,
+        type: 1,
+        // 单曲
+        limit,
+        total: page === 1,
+        offset: limit * (page - 1)
+      }).promise;
+      if (body?.code !== 200 || !body.result) throw new Error("\u5E73\u53F0\u641C\u7D22\u54CD\u5E94\u65E0\u6548");
+      const { songs, songCount: total } = body.result;
+      const rows = songs ?? (total === 0 || total === "0" ? [] : null);
+      if (!Array.isArray(rows)) throw new Error("\u5E73\u53F0\u641C\u7D22\u5217\u8868\u65E0\u6548");
+      return {
+        list: rows.map(toSearchTrack),
+        allPage: total == null ? null : Math.ceil(total / limit),
+        limit,
+        total,
+        source: "wy"
+      };
     }
   };
 

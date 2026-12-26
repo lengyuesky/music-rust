@@ -248,6 +248,10 @@ impl Operation {
             )
             .await?;
         let mut items = model::tracks(&self.platform, &value)?;
+        // 云搜索的有效空页没有原始曲目。整页都未通过曲目校验时，避免缓存为空结果。
+        if self.platform == "wy" && items.is_empty() && !model::list(&value)?.is_empty() {
+            return Err(model::upstream("网易云搜索结果中没有有效曲目"));
+        }
         items.truncate(request.limit as usize);
         model::page(items, &value, request.page, request.limit)
     }

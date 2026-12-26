@@ -159,7 +159,7 @@ fn platform_search(platform: &str) -> Value {
     let songs: Vec<Value> = SONGS
         .iter()
         .map(|(id, name)| match platform {
-            "wy" => json!({"baseInfo":{"simpleSongData":{"id":id,"name":name,"ar":[{"id":42,"name":"联合测试歌手"}],"al":{"id":77,"name":"联合测试专辑","picUrl":null},"dt":2000,"l":{"size":1000},"h":{"size":2000},"sq":{"size":3000},"privilege":{"maxbr":999000}}}}),
+            "wy" => json!({"id":id,"name":name,"ar":[{"id":42,"name":"联合测试歌手"}],"al":{"id":77,"name":"联合测试专辑","picUrl":null},"dt":2000,"l":{"size":1000},"h":{"size":2000},"sq":{"size":3000},"privilege":{"maxbr":999000}}),
             "tx" => json!({"id":id,"mid":id.to_string(),"name":name,"interval":2,"singer":[{"id":42,"mid":"42","name":"联合测试歌手"}],"album":{"id":77,"mid":"77","name":"联合测试专辑"},"file":{"media_mid":format!("MEDIA{id}"),"size_128mp3":1000,"size_320mp3":2000,"size_flac":3000}}),
             "kw" => json!({"MUSICRID":format!("MUSIC_{id}"),"SONGNAME":name,"ARTIST":"联合测试歌手","ARTISTID":"42","ALBUM":"联合测试专辑","ALBUMID":"77","DURATION":"2","N_MINFO":"level:1,bitrate:128,format:mp3,size:1mb;level:1,bitrate:320,format:mp3,size:2mb;level:1,bitrate:2000,format:flac,size:3mb"}),
             "kg" => json!({"Audioid":id,"FileHash":song_key("kg",*id),"SongName":name,"Singers":[{"id":42,"name":"联合测试歌手"}],"AlbumName":"联合测试专辑","AlbumID":"77","Duration":2,"Grp":[],"FileSize":1000,"HQFileSize":2000,"HQFileHash":format!("HQ{id}"),"SQFileSize":3000,"SQFileHash":format!("SQ{id}"),"ResFileSize":0}),
@@ -168,7 +168,7 @@ fn platform_search(platform: &str) -> Value {
         })
         .collect();
     match platform {
-        "wy" => json!({"code":200,"data":{"resources":songs,"totalCount":5}}),
+        "wy" => json!({"code":200,"result":{"songs":songs,"songCount":5}}),
         "tx" => {
             json!({"code":0,"req":{"code":0,"data":{"body":{"item_song":songs},"meta":{"estimate_sum":5}}}})
         }
