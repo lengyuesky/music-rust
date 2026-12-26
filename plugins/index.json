@@ -80,6 +80,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/musicsdk-0.1.1.tar.gz",
           "sha256": "c832ad247cb5c0242d8bc701a1b6b876640a69d1151c1589f087f66abe43c77d",
           "size": 7370470
+        },
+        {
+          "version": "0.1.2",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugin-musicsdk-v0.1.2/musicsdk-0.1.2.tar.gz",
+          "sha256": "a04afbce1f199e4a39e72524e6c872aa36094121258db85e99849d73a4425216",
+          "size": 6987468
         }
       ]
     },
