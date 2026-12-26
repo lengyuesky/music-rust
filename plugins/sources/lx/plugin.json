@@ -1,7 +1,7 @@
 {
   "id": "lx",
   "name": "洛雪音源",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "source",
   "protocol": 1,
   "description": "在隔离的 QuickJS 环境中运行洛雪音源脚本",
