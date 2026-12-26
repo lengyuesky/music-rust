@@ -63,6 +63,8 @@
 | `searchLimit` | 整数 | `20` | 每平台每次搜索条数，1–100 |
 | `publicPlaylists` | 布尔 | `false` | 新建歌单默认公开 |
 | `serverName` | 字符串 | `"lxsc"` | 不能为空白，最多 200 UTF-8 字节 |
+| `pluginMirrorEnabled` | 布尔 | `false` | 对 GitHub 上的插件索引和安装包启用镜像加速 |
+| `pluginMirrorUrl` | 字符串 | `"https://gh-proxy.org/"` | HTTP(S) 镜像前缀，支持非零端口和子路径。最长 2048 字节，禁止凭据、查询参数和片段，保存时去除首尾空白并统一为一个结尾斜杠 |
 | `networkAllowPrivate` | 布尔 | `false` | 协议 configure.network.allowPrivate；管理员统一控制插件与宿主出站，含封面抓取/重定向校验、自定义歌词与流媒体；默认仅允许公网，显式开启后允许私网 |
 | `networkMaxConcurrent` | 整数 | `8` | 1–256；configure.network.maxConcurrent |
 | `networkTimeoutMs` | 整数，毫秒 | `60000` | 1–600000；configure.network.timeoutMs |
@@ -70,7 +72,9 @@
 
 URL 模板只允许在路径或查询值中使用 `{title}`、`{artist}`、`{album}`、`{id}`、`{source}`、`{trackId}`、`{duration}`；不能用占位符改主机或查询键，不允许用户信息、fragment、非 80/443 端口或字面私网/保留 IP。保存时统一复用 `template::parse_template` 做静态校验，连接时的 DNS、重定向与 `networkAllowPrivate` 地址策略由共用安全出站领域执行。
 
-曲库、播放、封面和资料库读取同一份 `SettingsService` 快照；这些已实现领域不会另建设置实例或只读取旧数据库值。
+管理员在「系统设置 → 插件镜像代理」中保存的开关和地址对整个宿主生效。首次启用需在此保存一次。关闭加速时保留地址。保存后发起的插件下载使用新设置，具体范围见[插件管理](plugins.md)。
+
+曲库、播放、封面、资料库和插件安装读取同一份 `SettingsService` 快照。
 
 ## PUT `/settings/quality`
 

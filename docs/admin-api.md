@@ -63,7 +63,7 @@
 | POST | `/plugins/{id}/disable` | 停用插件；无正文或 `{}` |
 | POST | `/plugins/{id}/restart` | 重启已启用插件；停用的插件应先启用；无正文或 `{}` |
 | PATCH | `/plugins/{id}/settings` | `{ "settings": { "字段名": "值" } }`；省略保留，null 清除覆盖；返回脱敏插件 |
-| GET | `/plugins/index` | 索引与升级状态；可选 `url` 和 `mirror=false`，遵循已有出站策略 |
+| GET | `/plugins/index` | 索引与升级状态，可选 `url`。省略 `mirror` 使用系统插件镜像设置，显式布尔值覆盖本次开关 |
 | GET | `/sources` | 音源插件 `items` 及各自 `instances` |
 | POST | `/sources/instances` | 创建实例，复用 CreateInstance：pluginId 必填，支持 name、enabled、fields、role、dispatch、autoUpdate、url、payloadB64；role 省略为主力；返回脱敏视图，限制与网页一致 |
 | GET | `/sources/instances/{id}` | 实例字段加 `schedule` 数组 |

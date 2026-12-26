@@ -4,8 +4,8 @@ import { coverTier, coverUrl, returnTarget, safeExternalUrl, serviceUrls, stream
 import { fieldDraft, isSecretSet, serializeFields, validateFields } from '../src/utils/fields'
 import { shouldCheckPayloadUpdate } from '../src/utils/files'
 import { addListeningInterval, beijingDay } from '../src/utils/progress'
-import { settingDefaults, settingGroups } from '../src/settings'
-import { compatibleVersions, dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchTitle, dispatchExcludedReason, dispatchHighestQualities, dispatchOthers, dispatchPatchBody, dispatchPlatforms, dispatchRemaining, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
+import { pluginMirrorUrlError, settingDefaults, settingGroups } from '../src/settings'
+import { compatibleVersions, dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchTitle, dispatchExcludedReason, dispatchHighestQualities, dispatchOthers, dispatchPatchBody, dispatchPlatforms, dispatchRemaining, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, pluginUpdateVersion, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
 import { eventLabel, label, platformName, playlistOptionLabel } from '../src/utils/format'
 import type { DispatchPlan, DispatchPlanItem, FieldSpec, FieldValue, IndexPlugin, Playlist, PluginKind, SourceInstance, SourceManifest } from '../src/types'
 
@@ -44,7 +44,22 @@ describe('音源 URL 首配与更新检查', () => {
 describe('实测收听分日与设置覆盖', () => {
   it('固定 UTC+8 跨午夜拆分累计，而非浏览器时区', () => { const from = Date.parse('2025-06-10T15:59:30Z'); const days: Record<string, number> = {}; addListeningInterval(days, from, from + 120000); expect(days).toEqual({ '2025-06-10': 30000, '2025-06-11': 90000 }); expect(beijingDay(from)).toBe('2025-06-10') })
   it('连续区间累加，暂停或逆序区间不增加时长', () => { const days: Record<string, number> = {}; const at = Date.parse('2025-06-11T00:00:00Z'); addListeningInterval(days, at, at + 1000); addListeningInterval(days, at + 5000, at + 6000); addListeningInterval(days, at + 7000, at); expect(days).toEqual({ '2025-06-11': 2000 }) })
-  it('系统设置全部 24 项分组且没有遗漏或重复', () => { const keys = settingGroups.flatMap(group => group.fields.map(field => field.key)); expect(keys).toHaveLength(24); expect(new Set(keys).size).toBe(24); expect([...keys].sort()).toEqual(Object.keys(settingDefaults).sort()) })
+  it('系统设置分组与默认值一一对应，镜像开关和地址可一起保存', () => {
+    const keys = settingGroups.flatMap(group => group.fields.map(field => field.key))
+    expect([...keys].sort()).toEqual(Object.keys(settingDefaults).sort())
+    const group = settingGroups.find(group => group.fields.some(field => field.key === 'pluginMirrorEnabled'))
+    expect(group?.fields.map(field => field.key)).toContain('pluginMirrorUrl')
+    expect(settingDefaults).toMatchObject({ pluginMirrorEnabled: false, pluginMirrorUrl: 'https://gh-proxy.org/' })
+  })
+  it('插件镜像支持带端口和子路径的前缀，拦截凭据、查询、片段及无效地址', () => {
+    for (const url of [settingDefaults.pluginMirrorUrl, ' https://mirror.example/gh ', 'http://localhost:9000/a/b/']) {
+      expect(pluginMirrorUrlError(url)).toBe('')
+    }
+    for (const url of ['', '/a', 'ftp://m.example', 'https:///path', 'http://m.example:0', 'https://user@m.example',
+      'https://m.example?url=', 'https://m.example/#a', 'https://m.example/%xx', 'https://m.example/' + 'a'.repeat(2048)]) {
+      expect(pluginMirrorUrlError(url)).not.toBe('')
+    }
+  })
 })
 
 const sourceManifest: SourceManifest = { role: 'normal', instances: 'multiple', instance: { payload: null, fields: [] } }
@@ -104,6 +119,23 @@ describe('索引可安装与升级候选', () => {
     const plugins = [indexed('same', 'service'), indexed('different', 'source')]
     expect(matchingIndexPlugin(plugins, { id: 'same', kind: 'source' })).toBeUndefined()
     expect(matchingIndexPlugin(plugins, { id: 'same', kind: 'service' })).toBe(plugins[0])
+  })
+  it('一键更新只接受已安装版本匹配且宿主确认可升级的最新兼容版本', () => {
+    for (const kind of ['source', 'platform', 'service'] as const) {
+      const plugin = { id: 'example', kind, version: '0.9.0' }
+      const entry = indexed(plugin.id, kind, { installed: true, installedKind: kind, installedVersion: plugin.version, updateAvailable: true })
+      const target = { ...entry.versions[0]!, updateAvailable: true }
+      entry.versions = [{ ...target, version: '2.0.0', compatible: false }, target]
+      expect(pluginUpdateVersion(plugin, entry)).toBe('1.0.0')
+      expect(pluginUpdateVersion(plugin)).toBeNull()
+      const invalid: Partial<IndexPlugin>[] = [
+        { id: 'different' }, { installed: false }, { installedKind: null }, { updateAvailable: false },
+        { installedVersion: '0.8.0' }, { latestCompatibleVersion: '2.0.0' }, { versions: [] },
+        { versions: [{ ...target, updateAvailable: false }] },
+      ]
+      for (const patch of invalid) expect(pluginUpdateVersion(plugin, { ...entry, ...patch })).toBeNull()
+      expect(pluginUpdateVersion({ ...plugin, version: '1.0.0' }, { ...entry, installedVersion: '1.0.0' })).toBeNull()
+    }
   })
 })
 describe('测试取链的平台识别与实例支持校验', () => {

@@ -2,16 +2,16 @@
 import { computed, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { NButton, NCheckbox, NModal, NSpace, NSwitch, NTag } from 'naive-ui'
-import { api } from '../api'
+import { api, upgradeIndexPlugin } from '../api'
 import type { IndexPlugin, Plugin } from '../types'
 import { useTask } from '../state/tasks'
 import { label, statusType } from '../utils/format'
-import { compatibleVersions, pluginDetailPath, pluginStatus, pluginTypeLabel } from '../utils/plugins'
+import { compatibleVersions, pluginDetailPath, pluginStatus, pluginTypeLabel, pluginUpdateVersion } from '../utils/plugins'
 import ErrorNotice from './ErrorNotice.vue'
 import Glyph from './Glyph.vue'
 import PluginManualInstallModal from './PluginManualInstallModal.vue'
 
-const props = defineProps<{ plugin: Plugin; summary: string; indexPlugin?: IndexPlugin; indexUrl?: string; mirror?: boolean }>()
+const props = defineProps<{ plugin: Plugin; summary: string; indexPlugin?: IndexPlugin; indexUrl?: string }>()
 const emit = defineEmits<{ updated: [plugin: Plugin]; removed: [id: string]; changed: [reloadInstalled: boolean] }>()
 const router = useRouter()
 // 每张卡片拥有自己的任务，操作一个插件不会锁住其他插件。
@@ -22,14 +22,9 @@ const action = ref<'enable' | 'disable' | 'restart' | 'upgrade' | null>(null)
 const uninstallShow = ref(false); const clearStorage = ref(false); const manualShow = ref(false)
 const operating = computed(() => busy.value || uninstallBusy.value)
 const faulted = computed(() => props.plugin.fault || props.plugin.state === 'fault')
-const indexVersion = computed(() => {
-  const versions = compatibleVersions(props.indexPlugin)
-  return versions.find(version => version.version === props.indexPlugin?.latestCompatibleVersion) ?? versions[0]
-})
-const updateVersion = computed(() => {
-  const version = indexVersion.value
-  return version && props.indexPlugin?.updateAvailable && version.version === props.indexPlugin.latestCompatibleVersion && version.version !== props.plugin.version ? version.version : null
-})
+const updateVersion = computed(() => pluginUpdateVersion(props.plugin, props.indexPlugin))
+const indexVersion = computed(() => updateVersion.value ?? compatibleVersions(props.indexPlugin)
+  .find(item => item.version === props.plugin.version)?.version)
 
 async function readPlugin(): Promise<void> {
   const response = await api<{ plugin: Plugin }>(`/plugins/installed/${encodeURIComponent(props.plugin.id)}`)
@@ -48,8 +43,11 @@ async function upgrade(): Promise<void> {
   if (!props.indexUrl || !version) throw new Error('当前索引没有此插件的兼容版本，请使用上传升级')
   action.value = 'upgrade'
   try {
-    const response = await api<{ plugin: Plugin }>('/plugins/install/index', { method: 'POST', body: { indexUrl: props.indexUrl, id: props.plugin.id, version: version.version, upgrade: true, mirror: Boolean(props.mirror) } })
-    emit('updated', response.plugin)
+    const installed = await upgradeIndexPlugin({
+      indexUrl: props.indexUrl, id: props.plugin.id, version,
+      expectedVersion: props.plugin.version,
+    })
+    emit('updated', installed)
   } finally {
     // 升级失败也核对回滚后的真实状态，不把刷新错误混入操作错误。
     await readPlugin().catch(() => undefined); action.value = null; emit('changed', false)

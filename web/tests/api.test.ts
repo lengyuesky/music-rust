@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api, asApiError, invalidateApiRequests, parseApiError, parseNdjson, searchStream, setUnauthorizedHandler } from '../src/api'
+import { ApiError, api, asApiError, fetchPluginIndex, invalidateApiRequests, parseApiError, parseNdjson, searchStream, setUnauthorizedHandler, upgradeIndexPlugin } from '../src/api'
 
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); setUnauthorizedHandler(() => undefined) })
 
 describe('统一 API 错误与限频', () => {
+  it('索引离线但没有限频时无需等待下一次计时刷新即可重新检查', () => {
+    expect(parseApiError({ error: { code: 'upstream' } }, 502, null, 1025).retryAt).toBe(0)
+  })
   it('保留机器错误、中文消息、理由与精确重试时间', () => {
     const error = parseApiError({ error: { code: 'rate_limited', message: '认证尝试过多', retryAfterMs: 12501, reason: '账号预算' } }, 429, '13', 1000)
     expect(error).toBeInstanceOf(ApiError); expect(error.message).toBe('认证尝试过多'); expect(error.retryAt).toBe(13501); expect(Math.ceil((error.retryAt - 1000) / 1000)).toBe(13); expect(error.reason).toBe('账号预算')
@@ -45,6 +48,29 @@ describe('统一 API 错误与限频', () => {
     expect(callback).not.toHaveBeenCalled()
   })
   it('阻止把凭据发送到外部 URL', async () => { const fetch = vi.fn(); vi.stubGlobal('fetch', fetch); await expect(api('//evil.invalid/path')).rejects.toMatchObject({ code: 'bad_request' }); expect(fetch).not.toHaveBeenCalled() })
+  it('默认索引由宿主选择，自定义索引仅传入完整 URL', async () => {
+    const fetch = vi.fn().mockImplementation(async () => json({ plugins: [] }))
+    vi.stubGlobal('fetch', fetch)
+    const url = 'https://plugins.invalid/index.json?a=1&b=x+y'
+    await fetchPluginIndex()
+    await fetchPluginIndex('  ')
+    await fetchPluginIndex(`  ${url}  `)
+    expect(fetch.mock.calls.map(call => call[0])).toEqual([
+      '/web/api/plugins/index',
+      '/web/api/plugins/index',
+      `/web/api/plugins/index?url=${encodeURIComponent(url)}`,
+    ])
+  })
+  it('索引升级提交当前版本，返回版本与目标不一致时要求重新检查', async () => {
+    const request = { indexUrl: 'https://plugins.invalid/index.json', id: 'musicsdk', version: '1.10.0', expectedVersion: '1.9.0' }
+    const plugin = { id: request.id, version: request.version }
+    const fetch = vi.fn().mockResolvedValueOnce(json({ plugin })).mockResolvedValueOnce(json({ plugin: { ...plugin, version: '1.11.0' } }))
+    vi.stubGlobal('fetch', fetch)
+    expect(await upgradeIndexPlugin(request)).toEqual(plugin)
+    expect(fetch.mock.calls[0]?.[0]).toBe('/web/api/plugins/install/index')
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual({ ...request, upgrade: true })
+    await expect(upgradeIndexPlugin(request)).rejects.toMatchObject({ code: 'conflict' })
+  })
   it('HEAD 不提交正文，成功也不要求 JSON 正文', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(null)); vi.stubGlobal('fetch', fetch)
     expect(await api('/stream/tr-aa-one', { method: 'HEAD' })).toBeUndefined()

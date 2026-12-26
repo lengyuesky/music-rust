@@ -53,8 +53,14 @@ impl AppState {
             SettingsService::load(db.clone(), supervisor.clone(), config.proxy.clone()).await?;
         let auth = AuthService::new(db.clone(), secret_box.clone());
         let outbound = OutboundClient::new(&config, settings.clone());
-        let plugin_store =
-            PluginStore::new(&config, db.clone(), supervisor.clone(), outbound.clone()).await?;
+        let plugin_store = PluginStore::new(
+            &config,
+            db.clone(),
+            supervisor.clone(),
+            outbound.clone(),
+            settings.clone(),
+        )
+        .await?;
         let sources = Sources::new(
             db.clone(),
             secret_box.clone(),

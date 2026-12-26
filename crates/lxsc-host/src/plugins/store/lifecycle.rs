@@ -173,9 +173,12 @@ impl PluginStore {
         if let Some(expected) = expected {
             let actual = self.0.db.plugin(id).await?;
             if !same_record(expected.as_ref(), actual.as_ref()) {
-                return Err(StoreError::Conflict(
-                    "预检后插件管理状态已变化，请重新预检并确认".into(),
-                ));
+                let message = if origin.kind == "index" {
+                    "插件管理状态已变化，请刷新后重试"
+                } else {
+                    "预检后插件管理状态已变化，请重新预检并确认"
+                };
+                return Err(StoreError::Conflict(message.into()));
             }
         }
         let previous = self.current(&package.manifest, upgrade).await?;

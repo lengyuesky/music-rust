@@ -19,9 +19,9 @@ impl PluginStore {
         &self,
         url: &str,
         expected: Option<(&str, u64)>,
-        mirror: bool,
+        mirror_prefix: Option<&str>,
     ) -> StoreResult<NamedTempFile> {
-        let url = index::apply_mirror(index::url(url)?, mirror)?;
+        let url = index::apply_mirror(index::url(url)?, mirror_prefix)?;
         if expected.is_some_and(|(_, size)| size == 0 || size > PACKAGE_UNPACKED_MAX_BYTES) {
             return Err(StoreError::Limit("索引声明的插件包大小无效或超过 256 MiB"));
         }

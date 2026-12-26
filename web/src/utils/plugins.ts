@@ -67,6 +67,14 @@ export function pluginSummary(plugin: Pick<Plugin, 'kind' | 'platform' | 'servic
 
 export function compatibleVersions(plugin: Pick<IndexPlugin, 'versions'> | null | undefined): IndexVersion[] { return plugin?.versions.filter(version => version.compatible) ?? [] }
 export function matchingIndexPlugin(plugins: readonly IndexPlugin[], plugin: Pick<Plugin, 'id' | 'kind'>): IndexPlugin | undefined { return plugins.find(item => item.id === plugin.id && item.kind === plugin.kind) }
+export function pluginUpdateVersion(plugin: Pick<Plugin, 'id' | 'kind' | 'version'>, entry?: IndexPlugin): string | null {
+  // 宿主按 SemVer 比较版本。索引与已安装列表来自两次读取，版本不一致时等待重新检查。
+  if (!entry?.installed || !entry.updateAvailable || entry.id !== plugin.id || entry.kind !== plugin.kind) return null
+  if (entry.installedKind !== plugin.kind || entry.installedVersion !== plugin.version) return null
+  const latest = entry.latestCompatibleVersion
+  if (!latest || latest === plugin.version) return null
+  return entry.versions.some(item => item.version === latest && item.compatible && item.updateAvailable) ? latest : null
+}
 export function installablePlugins(plugins: readonly IndexPlugin[], category: PluginCategory, installed: readonly Pick<Plugin, 'id'>[] = []): IndexPlugin[] {
   // 同时核对已安装列表，避免旧索引的 installed 标记滞后时再次安装同 ID。
   const installedIds = new Set(installed.map(plugin => plugin.id))

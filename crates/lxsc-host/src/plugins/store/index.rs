@@ -60,8 +60,6 @@ pub(super) fn parse(bytes: &[u8]) -> StoreResult<PluginIndex> {
     Ok(index)
 }
 
-pub(super) const GITHUB_MIRROR_PREFIX: &str = "https://gh-proxy.org/";
-
 pub(super) fn url(value: &str) -> StoreResult<Url> {
     let url = Url::parse(value).map_err(|_| StoreError::Invalid("下载 URL 格式无效".into()))?;
     if value.len() > 4096
@@ -78,20 +76,19 @@ pub(super) fn url(value: &str) -> StoreResult<Url> {
     Ok(url)
 }
 
-pub(super) fn apply_mirror(target: Url, mirror: bool) -> StoreResult<Url> {
-    if !mirror {
+pub(super) fn apply_mirror(target: Url, prefix: Option<&str>) -> StoreResult<Url> {
+    let Some(prefix) = prefix else {
         return Ok(target);
-    }
+    };
     let is_github = target.host_str().is_some_and(|host| {
-        let host = host.to_ascii_lowercase();
         host == "github.com"
             || host.ends_with(".github.com")
             || host.ends_with(".githubusercontent.com")
     });
-    if !is_github {
+    if !is_github || target.as_str().starts_with(prefix) {
         return Ok(target);
     }
-    url(&format!("{GITHUB_MIRROR_PREFIX}{target}"))
+    url(&format!("{prefix}{target}"))
 }
 
 pub(super) fn newer(candidate: &str, installed: &str) -> bool {
@@ -168,30 +165,39 @@ mod tests {
 
     #[test]
     fn apply_mirror_rewrites_github_urls_only_when_enabled() {
+        let prefix = Some("https://mirror.example/proxy/");
         let raw =
             url("https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json")
                 .unwrap();
         assert_eq!(
-            apply_mirror(raw.clone(), false).unwrap().as_str(),
+            apply_mirror(raw.clone(), None).unwrap().as_str(),
             "https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
         );
         assert_eq!(
-            apply_mirror(raw, true).unwrap().as_str(),
-            "https://gh-proxy.org/https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
+            apply_mirror(raw, prefix).unwrap().as_str(),
+            "https://mirror.example/proxy/https://raw.githubusercontent.com/lengyuesky/music-rust/main/plugins/index.json"
         );
 
         let release =
             url("https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz")
                 .unwrap();
         assert_eq!(
-            apply_mirror(release, true).unwrap().as_str(),
-            "https://gh-proxy.org/https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz"
+            apply_mirror(release, prefix).unwrap().as_str(),
+            "https://mirror.example/proxy/https://github.com/lengyuesky/music-rust/releases/download/v0.1.0/plugin.tar.gz"
         );
 
-        let other = url("https://example.com/plugins/index.json").unwrap();
-        assert_eq!(
-            apply_mirror(other, true).unwrap().as_str(),
-            "https://example.com/plugins/index.json"
-        );
+        for address in [
+            "https://example.com/plugins/index.json",
+            "https://notgithub.com/index.json",
+            "https://github.com.example.com/index.json",
+            "https://mirror.example/proxy/https://github.com/file",
+        ] {
+            assert_eq!(
+                apply_mirror(url(address).unwrap(), prefix)
+                    .unwrap()
+                    .as_str(),
+                address
+            );
+        }
     }
 }

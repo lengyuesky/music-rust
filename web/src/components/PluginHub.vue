@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NAlert, NButton, NCard, NCheckbox, NEmpty, NInput, NSelect, NSpace, NSpin, NTag } from 'naive-ui'
-import { api } from '../api'
+import { NAlert, NButton, NCard, NEmpty, NInput, NSelect, NSpace, NSpin, NTag } from 'naive-ui'
+import { api, fetchPluginIndex } from '../api'
 import type { IndexPlugin, IndexView, Plugin, SourceInstance, SourcePlugin } from '../types'
 import { auth } from '../state/auth'
 import { useTask } from '../state/tasks'
@@ -28,12 +28,6 @@ const sources = ref(new Map<string, SourcePlugin>())
 const summaryLoaded = ref(false)
 const index = ref<IndexView | null>(null)
 const indexUrl = ref('')
-const useMirror = ref(localStorage.getItem('lxsc.pluginMirror') === '1')
-function setMirror(value: boolean): void {
-  useMirror.value = value
-  localStorage.setItem('lxsc.pluginMirror', value ? '1' : '0')
-  void runIndex(loadIndex)
-}
 const versions = reactive<Record<string, string>>({})
 const statuses = reactive<Record<string, string>>({})
 const installingId = ref<string | null>(null)
@@ -63,12 +57,7 @@ async function loadSummary(): Promise<void> {
   sources.value = new Map(response.items.map(plugin => [plugin.id, plugin])); summaryLoaded.value = true
 }
 async function loadIndex(): Promise<void> {
-  const value = indexUrl.value.trim()
-  const params = new URLSearchParams()
-  if (value) params.set('url', value)
-  if (useMirror.value) params.set('mirror', 'true')
-  const query = params.toString()
-  const response = await api<IndexView>(`/plugins/index${query ? `?${query}` : ''}`)
+  const response = await fetchPluginIndex(indexUrl.value)
   index.value = response
   for (const plugin of response.plugins) {
     const compatible = compatibleVersions(plugin)
@@ -108,7 +97,7 @@ async function install(plugin: IndexPlugin): Promise<void> {
   if (!index.value || !compatibleVersions(plugin).some(item => item.version === version)) throw new Error('请选择兼容的插件版本')
   installingId.value = plugin.id; statuses[plugin.id] = '正在下载、校验并首次启动…'
   try {
-    const response = await api<{ plugin: Plugin }>('/plugins/install/index', { method: 'POST', body: { indexUrl: index.value.url, id: plugin.id, version, upgrade: false, mirror: useMirror.value } })
+    const response = await api<{ plugin: Plugin }>('/plugins/install/index', { method: 'POST', body: { indexUrl: index.value.url, id: plugin.id, version, upgrade: false } })
     statuses[plugin.id] = `安装完成 · ${label(response.plugin.state)}`
     installedPlugin(response.plugin)
   } catch (cause) { statuses[plugin.id] = '安装未完成，请查看错误说明'; throw cause }
@@ -147,7 +136,7 @@ onUnmounted(() => clearInterval(timer))
     <n-spin :show="installedBusy && !loaded">
       <n-card v-if="loaded && !installed.length" :bordered="false" class="empty-state"><n-empty :description="isSources ? '尚未安装音源或元数据插件' : '尚未安装客户端服务插件'"><template #extra><span class="muted">从下方可安装插件选择，或使用右上角「手动安装」。</span></template></n-empty></n-card>
       <div class="plugin-grid">
-        <plugin-installed-card v-for="plugin in installed" :key="plugin.id" :plugin="plugin" :summary="summary(plugin)" :index-plugin="matchingIndexPlugin(index?.plugins ?? [], plugin)" :index-url="index?.url" :mirror="useMirror" @updated="updatePlugin" @removed="removePlugin" @changed="refreshQuietly" />
+        <plugin-installed-card v-for="plugin in installed" :key="plugin.id" :plugin="plugin" :summary="summary(plugin)" :index-plugin="matchingIndexPlugin(index?.plugins ?? [], plugin)" :index-url="index?.url" @updated="updatePlugin" @removed="removePlugin" @changed="refreshQuietly" />
       </div>
     </n-spin>
   </section>
@@ -157,7 +146,7 @@ onUnmounted(() => clearInterval(timer))
   <section aria-labelledby="available-plugins-title" class="plugin-available-section">
     <div class="plugin-section-heading"><h2 id="available-plugins-title">可安装插件</h2><span class="muted">仅显示尚未安装的兼容插件</span></div>
     <n-card :bordered="false">
-      <form class="inline-row plugin-index-form" @submit.prevent="runIndex(loadIndex)"><n-input v-model:value="indexUrl" :disabled="indexBusy || installBusy" :input-props="{ 'aria-label': '自定义插件索引 URL' }" placeholder="留空使用宿主默认索引；也可填写自定义索引 URL" /><n-checkbox :checked="useMirror" :disabled="indexBusy || installBusy" @update:checked="setMirror">GitHub 镜像加速（gh-proxy.org）</n-checkbox><n-button attr-type="submit" :loading="indexBusy" :disabled="installBusy">读取索引</n-button></form>
+      <form class="inline-row plugin-index-form" @submit.prevent="runIndex(loadIndex)"><n-input v-model:value="indexUrl" :disabled="indexBusy || installBusy" :input-props="{ 'aria-label': '自定义插件索引 URL' }" placeholder="留空使用宿主默认索引；也可填写自定义索引 URL" /><n-button attr-type="submit" :loading="indexBusy" :disabled="installBusy">读取索引</n-button></form>
       <error-notice :error="indexError" />
       <p v-if="indexError" class="muted security-note">索引暂不可用，不影响上方已安装插件。也可点击「手动安装」使用 URL 或本地插件包。</p>
       <error-notice :error="installError" />

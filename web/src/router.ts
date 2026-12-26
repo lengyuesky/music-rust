@@ -44,7 +44,8 @@ router.beforeEach(async to => {
     if (to.meta.admin && !auth.user?.isAdmin) return '/discover'
     if (loggedIn && auth.user?.isAdmin && to.path !== '/onboarding' && !auth.onboardingSkipped) {
       if (auth.installedCount === null) await services()
-      if (auth.installedCount === 0) return { path: '/onboarding', query: { redirect: returnTarget(to.fullPath) } }
+      // 首次安装可能需要先在系统设置中配置插件镜像。
+      if (auth.installedCount === 0 && to.path !== '/admin/settings') return { path: '/onboarding', query: { redirect: returnTarget(to.fullPath) } }
     }
     sessionError.value = null
     document.title = `${String(to.meta.title ?? '音乐空间')} · lxsc`

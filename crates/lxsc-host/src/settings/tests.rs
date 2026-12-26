@@ -21,7 +21,8 @@ fn 默认值与登记键完整且全部通过类型校验() {
             "boardSources": ["wy", "tx", "kw", "kg", "mg"], "boardSelections": {},
             "boardLimit": 3, "boardTrackLimit": 30, "artistSongLimit": 30,
             "artistAlbumLimit": 12, "searchLimit": 20, "publicPlaylists": false,
-            "serverName": "lxsc", "networkAllowPrivate": false, "networkMaxConcurrent": 8,
+            "serverName": "lxsc", "pluginMirrorEnabled": false, "pluginMirrorUrl": "https://gh-proxy.org/",
+            "networkAllowPrivate": false, "networkMaxConcurrent": 8,
             "networkTimeoutMs": 60000, "networkMaxBodyBytes": 67108864,
         })
     );
@@ -61,6 +62,20 @@ fn 设置拒绝未知键空值错误类型与越界值() {
         json!({"defaultQuality": "mp3"}),
         json!({"serverName": "   "}),
         json!({"serverName": "a".repeat(201)}),
+        json!({"pluginMirrorEnabled": "true"}),
+        json!({"pluginMirrorUrl": null}),
+        json!({"pluginMirrorUrl": ""}),
+        json!({"pluginMirrorUrl": "mirror.example/path"}),
+        json!({"pluginMirrorUrl": "ftp://mirror.example"}),
+        json!({"pluginMirrorUrl": "https:///mirror.example"}),
+        json!({"pluginMirrorUrl": "https://user:pass@mirror.example"}),
+        json!({"pluginMirrorUrl": "https://@mirror.example"}),
+        json!({"pluginMirrorUrl": "https://mirror.example:0"}),
+        json!({"pluginMirrorUrl": "https://mirror.example/?q="}),
+        json!({"pluginMirrorUrl": "https://mirror.example/#part"}),
+        json!({"pluginMirrorUrl": "https://mirror.example/a b"}),
+        json!({"pluginMirrorUrl": "https://mirror.example/%zz"}),
+        json!({"pluginMirrorUrl": format!("https://mirror.example/{}", "a".repeat(2048))}),
         json!({"searchSources": "wy,tx"}),
         json!({"boardSources": ["BAD"]}),
         json!({"boardSelections": {"wy": null}}),
@@ -180,9 +195,10 @@ async fn 设置提交后发布订阅并以_json文本跨重启保留() -> anyhow
     let old = state.settings.snapshot();
     state
         .settings
-        .update(patch(
-            json!({"searchLimit": 40, "defaultQuality": "flac", "serverName": "音乐宿主"}),
-        ))
+        .update(patch(json!({
+            "searchLimit": 40, "defaultQuality": "flac", "serverName": "音乐宿主",
+            "pluginMirrorEnabled": true, "pluginMirrorUrl": " https://MIRROR.example:8443/gh// "
+        })))
         .await?;
     changes.changed().await?;
     assert_eq!(changes.borrow_and_update().search_limit, 40);
@@ -200,6 +216,13 @@ async fn 设置提交后发布订阅并以_json文本跨重启保留() -> anyhow
     let state = AppState::for_test(dir.path()).await;
     assert_eq!(state.settings.snapshot().default_quality, Quality::Flac);
     assert_eq!(state.settings.snapshot().search_limit, 40);
+    let settings = state.settings.snapshot();
+    assert!(settings.plugin_mirror_enabled);
+    assert_eq!(
+        settings.plugin_mirror_url,
+        "https://mirror.example:8443/gh/"
+    );
+    assert_eq!(settings.network(None), old.network(None));
     assert_eq!(
         state.db.setting("other-domain").await?.as_deref(),
         Some("不是 JSON")

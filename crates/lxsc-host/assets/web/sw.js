@@ -1,5 +1,5 @@
 // 由 build.mjs 注入确定性版本与共享静态白名单；不缓存导航或任何用户数据。
-const CACHE_VERSION = "lxsc-shell-d00e084d68fe"
+const CACHE_VERSION = "lxsc-shell-60c4baf02ef8"
 const SHELL_POLICY = {"assetPathPattern":"^/web/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9]+$","fixedPaths":["/web/favicon.svg","/web/manifest.webmanifest"]}
 const hashedAssetPath = new RegExp(SHELL_POLICY.assetPathPattern)
 

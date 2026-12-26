@@ -1,10 +1,27 @@
 import type { RuntimeSettings } from './types'
 import { qualityOptions } from './utils/format'
+import { safeExternalUrl } from './utils/urls'
+
+export function pluginMirrorUrlError(input: string): string {
+  const value = input.trim()
+  const tooLong = '加速地址最长为 2048 字节'
+  if (new TextEncoder().encode(value).length > 2048) return tooLong
+  const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1]
+  if (!authority || authority.endsWith(':') || /[\s\\{}]|%(?![\da-f]{2})/i.test(value)) {
+    return '请输入有效的 HTTP(S) 加速地址'
+  }
+  if (authority.includes('@') || /[?#]/.test(value)) return '地址中不能包含账号、密码、查询参数或片段'
+  const url = safeExternalUrl(value)
+  if (!url || new URL(url).port === '0') return '请检查主机名和端口'
+  return url.replace(/\/*$/, '/').length > 2048 ? tooLong : ''
+}
+
 export const settingDefaults: RuntimeSettings = {
   searchSources: ['wy', 'tx', 'kw', 'kg', 'mg'], streamMode: 'redirect', sourceSelection: 'quality', sourceConcurrency: 3,
   coverMode: 'redirect', customLyricsURL: 'https://api.lrc.cx/lyrics', customCoverURL: 'https://api.lrc.cx/cover', urlCacheTTL: 604800,
   searchCacheTTL: 600, defaultQuality: '320k', showBoards: true, boardSources: ['wy', 'tx', 'kw', 'kg', 'mg'], boardSelections: {},
   boardLimit: 3, boardTrackLimit: 30, artistSongLimit: 30, artistAlbumLimit: 12, searchLimit: 20, publicPlaylists: false, serverName: 'lxsc',
+  pluginMirrorEnabled: false, pluginMirrorUrl: 'https://gh-proxy.org/',
   networkAllowPrivate: false, networkMaxConcurrent: 8, networkTimeoutMs: 60000, networkMaxBodyBytes: 67108864,
 }
 export interface SettingField { key: keyof RuntimeSettings; label: string; type: 'text' | 'number' | 'boolean' | 'select' | 'platforms' | 'boards'; help?: string; min?: number; max?: number; options?: { label: string; value: string | number }[] }
@@ -14,6 +31,10 @@ export const settingGroups: SettingGroup[] = [
     { key: 'serverName', label: '服务器名称', type: 'text', help: '最多 200 UTF-8 字节，不能全为空白' },
     { key: 'defaultQuality', label: '新用户默认音质', type: 'select', options: qualityOptions },
     { key: 'publicPlaylists', label: '新歌单默认公开', type: 'boolean' },
+  ] },
+  { title: '插件镜像代理', fields: [
+    { key: 'pluginMirrorEnabled', label: '启用镜像加速', type: 'boolean', help: '仅加速 GitHub 上的插件索引和安装包，保存后全站生效。' },
+    { key: 'pluginMirrorUrl', label: '自定义加速地址', type: 'text', help: '填写 HTTP(S) 前缀，支持子路径。下载时会在末尾拼接完整的 GitHub 地址。' },
   ] },
   { title: '搜索与歌手资料', fields: [
     { key: 'searchSources', label: '搜索平台与顺序', type: 'platforms', help: '可多选并调整顺序；显式保存空列表会关闭搜索平台' },

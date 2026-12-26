@@ -140,7 +140,9 @@ GET `/plugins` 返回按 `id` 排序的完整列表，不分页。GET `/plugins/
 
 ### GET `/plugins/index[?url=<编码后的索引地址>]`
 
-缺省读取 `config.plugin_index`；`url` 可指定第三方索引。均使用宿主公共出站策略与固定代理配置；是否允许本机/内网读取本次请求的 `networkAllowPrivate`。
+缺省读取 `config.plugin_index`，`url` 可指定第三方索引。索引读取、索引安装和 URL 预检默认使用[系统设置](settings.md)中的 `pluginMirrorEnabled` 和 `pluginMirrorUrl`。旧客户端可在索引查询参数或安装、预检 JSON 正文中显式传布尔值 `mirror`，单次覆盖开关。
+
+开启镜像后，宿主在 `github.com`、`*.github.com` 和 `*.githubusercontent.com` 的完整 URL 前拼接镜像前缀。例如使用前缀 `https://mirror.example/gh/` 时，下载地址为 `https://mirror.example/gh/https://github.com/org/project/releases/download/v1/pkg.tar.gz`。一次安装读取索引和下载插件包共用同一前缀，响应与安装来源保留原始 URL。其他域名直接使用原地址。所有下载仍遵循宿主出站策略、启动配置的连接代理与实时 `networkAllowPrivate` 限制。
 
 索引总时限 30 秒，JSON 上限 4 MiB。协议 `index=1`，插件与版本字段沿用插件协议，响应额外增加安装/兼容/更新标记：
 
@@ -172,12 +174,16 @@ GET `/plugins` 返回按 `id` 排序的完整列表，不分页。GET `/plugins/
 ### POST `/plugins/install/index`
 
 ```json
-{"indexUrl": "https://example.invalid/index.json", "id": "subsonic", "version": "0.2.0", "upgrade": true}
+{"indexUrl": "https://example.invalid/index.json", "id": "subsonic", "version": "0.2.0", "upgrade": true, "expectedVersion": "0.1.0"}
 ```
 
 `indexUrl` 可省略，使用默认索引；`id`、`version` 必填；`upgrade` 缺省 `false`。服务端重新读取索引，不相信浏览器转述的包 URL 或摘要。流式下载包（120 秒总期限、压缩体至多 256 MiB），**强制检查 SHA-256 与索引 size**，然后核对包内 `id/kind/version` 与索引声明完全一致。
 
-普通安装遇到同 id 明确返回冲突，必须显式 `upgrade=true`；升级必须是已安装、同 kind 的插件，也允许同版本重装。不同类型同 id 永远拒绝覆盖。安装默认启用；启用冲突会拒绝安装，不绕过路由/平台冲突检查。
+普通安装遇到同 id 明确返回冲突，必须显式 `upgrade=true`。升级目标必须已安装且 kind 一致。省略 `expectedVersion` 时保留手动选择版本及同版本重装的行为。安装默认启用，启用时检查路由和平台冲突。
+
+管理概览的一键更新只选择已安装、同类型且有更高兼容版本的插件，按顺序逐个提交。每次请求的 `expectedVersion` 填入检查时的已安装版本。传入该字段时需要 `upgrade=true`，且目标版本的 SemVer 优先级必须更高，手动重装时也可指定完全相同的版本字符串。参数不符或传入 `null` 返回 `400 bad_request`。
+
+宿主在读取索引前检查已安装版本与 `expectedVersion` 是否完全一致，并在提交时再次核对同一插件的管理记录。版本不符，或下载期间发生启停、挂载、配置、重装、升级或卸载等导致记录变化的操作，返回 `409 conflict`。此时应刷新插件列表与索引后重新判断。首次检查时目标已卸载则返回 `404 not_found`。
 
 响应等待首次握手/configure 完成：新安装 `201`，升级 `200`，正文 `{ plugin: Plugin }`。停用插件升级保持停用。安装/升级清除旧故障标记；升级保留 `enabled`、`segment`、`rootMount`、加密 `settings` 和 `installedAt`。
 

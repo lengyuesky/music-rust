@@ -12,6 +12,7 @@ use lxsc_proto::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tar::{EntryType, Header};
+use tokio::sync::Barrier;
 
 use super::*;
 use crate::{AppState, plugins::supervisor::PluginState};
@@ -313,17 +314,32 @@ fn index_json(url: &str, package: &[u8], id: &str, version: &str) -> Value {
     }]}]})
 }
 async fn local_server(
+    manifest: &Manifest,
     package: Vec<u8>,
-    index: Value,
+    download_gate: Option<Arc<Barrier>>,
 ) -> Result<(String, tokio::task::JoinHandle<()>)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
+    let index = index_json(
+        &format!("{base}/plugin"),
+        &package,
+        &manifest.id,
+        &manifest.version,
+    );
     let app = Router::new()
         .route(
             "/plugin",
             get(move || {
                 let package = package.clone();
-                async move { package }
+                let download_gate = download_gate.clone();
+                async move {
+                    if let Some(gate) = download_gate {
+                        // 先通知测试已收到下载请求，再等并发管理操作完成后发送包。
+                        gate.wait().await;
+                        gate.wait().await;
+                    }
+                    package
+                }
             }),
         )
         .route(
@@ -359,14 +375,15 @@ async fn 索引下载强制哈希校验且不匹配不留文件() -> Result<()> 
     let directory = tempfile::tempdir_in("/tmp")?;
     let state = AppState::for_test(directory.path()).await;
     allow_private(&state).await?;
-    let bytes = package(&manifest("test-aa", "1.0.0"));
-    let (base, server) = local_server(bytes.clone(), json!({})).await?;
+    let plugin = manifest("test-aa", "1.0.0");
+    let bytes = package(&plugin);
+    let (base, server) = local_server(&plugin, bytes.clone(), None).await?;
     let result = state
         .plugin_store
         .download(
             &format!("{base}/plugin"),
             Some((&"0".repeat(64), bytes.len() as u64)),
-            false,
+            None,
         )
         .await;
     assert!(matches!(result, Err(StoreError::Invalid(_))));
@@ -377,7 +394,7 @@ async fn 索引下载强制哈希校验且不匹配不留文件() -> Result<()> 
         .download(
             &format!("{base}/plugin"),
             Some((&hash, bytes.len() as u64)),
-            false,
+            None,
         )
         .await?;
     assert_eq!(fs::read(file.path())?, bytes);
@@ -525,6 +542,204 @@ async fn install_disabled(state: &AppState, manifest: &Manifest) -> Result<Plugi
         .await?;
     Ok(record)
 }
+
+#[tokio::test]
+async fn 省略镜像参数时索引升级和网址预检使用系统镜像并保留原始地址() -> Result<()> {
+    // 直连 0 端口会在 DNS 解析前失败，只有经本地镜像才能获取测试数据。
+    const INDEX_URL: &str = "https://raw.githubusercontent.com:0/test/index.json";
+    const PACKAGE_URL: &str = "https://github.com:0/test/plugin.tar.gz";
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let state = AppState::for_test(directory.path()).await;
+    let store = &state.plugin_store;
+    assert_eq!(store.mirror_prefix(None), None);
+    assert_eq!(
+        store.mirror_prefix(Some(true)).as_deref(),
+        Some("https://gh-proxy.org/")
+    );
+    let old = install_disabled(&state, &manifest("test-aa", "1.0.0")).await?;
+    let target = manifest(&old.id, "2.0.0");
+    let bytes = package(&target);
+    let index = index_json(PACKAGE_URL, &bytes, &target.id, &target.version);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mirror = format!("http://{}/mirror/gh", listener.local_addr()?);
+    let app = Router::new()
+        .route(
+            &format!("/mirror/gh/{INDEX_URL}"),
+            get(move || async move { axum::Json(index) }),
+        )
+        .route(
+            &format!("/mirror/gh/{PACKAGE_URL}"),
+            get(move || async move { bytes }),
+        );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let settings = json!({"pluginMirrorEnabled": true, "pluginMirrorUrl": mirror});
+    state
+        .settings
+        .update(serde_json::from_value(settings)?)
+        .await?;
+    assert_eq!(store.mirror_prefix(Some(false)), None);
+    assert_eq!(store.mirror_prefix(Some(true)), store.mirror_prefix(None));
+    assert!(matches!(
+        store.index(Some(INDEX_URL), None).await,
+        Err(StoreError::Network(OutboundError::Network(
+            lxsc_outbound::Error::PrivateAddress
+        )))
+    ));
+    allow_private(&state).await?;
+
+    let view = store.index(Some(INDEX_URL), None).await?;
+    assert_eq!(view.url, INDEX_URL);
+    assert_eq!(
+        serde_json::to_value(view)?["plugins"][0]["versions"][0]["url"],
+        PACKAGE_URL
+    );
+
+    let preview = store.preview_url(1, PACKAGE_URL, true, None).await?;
+    assert_eq!(preview.plugin.origin_url.as_deref(), Some(PACKAGE_URL));
+    store.cancel(1, &preview.confirm_token).await?;
+
+    let request = serde_json::from_value(json!({
+        "indexUrl": INDEX_URL, "id": target.id, "version": target.version,
+        "upgrade": true, "expectedVersion": old.version
+    }))?;
+    let installed = store.install_index(request).await?;
+    assert_eq!(installed.version, target.version);
+    assert_eq!(installed.origin_url.as_deref(), Some(INDEX_URL));
+    server.abort();
+    store.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn 索引指定预期版本拒绝降级和版本不匹配() -> Result<()> {
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let state = AppState::for_test(directory.path()).await;
+    let request = |version: &str, upgrade: bool| {
+        json!({
+            "indexUrl": "http://127.0.0.1:0/index", "id": "test-aa",
+            "version": version, "upgrade": upgrade, "expectedVersion": "1.0.0"
+        })
+    };
+    let mut invalid = request("2.0.0", true);
+    invalid["expectedVersion"] = Value::Null;
+    assert!(serde_json::from_value::<IndexInstall>(invalid).is_err());
+    for (version, upgrade) in [
+        ("2.0.0", false),
+        ("1.0.0+build", true),
+        ("1.0.0-rc.1", true),
+    ] {
+        let input = serde_json::from_value(request(version, upgrade))?;
+        assert!(matches!(
+            state.plugin_store.install_index(input).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    let input = serde_json::from_value(request("2.0.0", true))?;
+    assert!(matches!(
+        state.plugin_store.install_index(input).await,
+        Err(StoreError::NotFound(_))
+    ));
+    install_disabled(&state, &manifest("test-aa", "1.0.0+local")).await?;
+    let input = serde_json::from_value(request("2.0.0", true))?;
+    assert!(matches!(
+        state.plugin_store.install_index(input).await,
+        Err(StoreError::Conflict(_))
+    ));
+    state.plugin_store.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn 并发索引升级仅一次成功且省略预期版本仍可手动重装() -> Result<()> {
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let state = AppState::for_test(directory.path()).await;
+    allow_private(&state).await?;
+    install_disabled(&state, &manifest("test-aa", "1.9.0")).await?;
+    let target = manifest("test-aa", "1.10.0");
+    let (base, server) = local_server(&target, package(&target), None).await?;
+    let mut request = json!({
+        "indexUrl": format!("{base}/index"), "id": target.id,
+        "version": target.version, "upgrade": true, "expectedVersion": "1.9.0"
+    });
+    let first = serde_json::from_value(request.clone())?;
+    let second = serde_json::from_value(request.clone())?;
+    let (first, second) = tokio::join!(
+        state.plugin_store.install_index(first),
+        state.plugin_store.install_index(second)
+    );
+    let upgraded = match (first, second) {
+        (Ok(record), Err(StoreError::Conflict(_))) | (Err(StoreError::Conflict(_)), Ok(record)) => {
+            record
+        }
+        _ => panic!("预期版本相同的两个升级请求只能有一个成功"),
+    };
+    assert_eq!(upgraded.version, target.version);
+    assert!(!upgraded.enabled);
+    request["version"] = json!("1.9.0");
+    let stale_repair = serde_json::from_value(request.clone())?;
+    assert!(matches!(
+        state.plugin_store.install_index(stale_repair).await,
+        Err(StoreError::Conflict(_))
+    ));
+    request["version"] = json!(target.version);
+    request["expectedVersion"] = json!(target.version);
+    let repaired = state
+        .plugin_store
+        .install_index(serde_json::from_value(request.clone())?)
+        .await?;
+    assert_eq!(repaired.version, upgraded.version);
+    request.as_object_mut().unwrap().remove("expectedVersion");
+    let reinstalled = state
+        .plugin_store
+        .install_index(serde_json::from_value(request)?)
+        .await?;
+    assert_eq!(reinstalled.version, upgraded.version);
+    assert!(reinstalled.updated_at > repaired.updated_at);
+    assert_eq!(staging_count(&state.plugin_store), 0);
+    server.abort();
+    state.plugin_store.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn 索引升级下载时允许修改挂载且提交时拒绝覆盖变更() -> Result<()> {
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let state = AppState::for_test(directory.path()).await;
+    allow_private(&state).await?;
+    let old = install_disabled(&state, &manifest("test-aa", "1.0.0")).await?;
+    let target = manifest("test-aa", "2.0.0");
+    let gate = Arc::new(Barrier::new(2));
+    let (base, server) = local_server(&target, package(&target), Some(gate.clone())).await?;
+    let request = serde_json::from_value(json!({
+        "indexUrl": format!("{base}/index"), "id": target.id,
+        "version": target.version, "upgrade": true, "expectedVersion": old.version
+    }))?;
+    let change_mount = async {
+        gate.wait().await;
+        let _guard = state.plugin_store.lock_plugin(&old.id).await?;
+        let result = state.supervisor.set_mount(&old.id, "changed", false).await;
+        gate.wait().await;
+        result
+    };
+    let (install, changed) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(state.plugin_store.install_index(request), change_mount)
+    })
+    .await?;
+    changed?;
+    assert!(matches!(install, Err(StoreError::Conflict(_))));
+    let saved = state.db.plugin(&old.id).await?.unwrap();
+    assert_eq!(saved.version, old.version);
+    assert_eq!(saved.segment.as_deref(), Some("changed"));
+    assert_eq!(staging_count(&state.plugin_store), 0);
+    server.abort();
+    state.plugin_store.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn 升级保留设置挂载启用状态与安装时间并清故障() -> Result<()> {
     let directory = tempfile::tempdir_in("/tmp")?;

@@ -45,7 +45,7 @@ fn endpoints() -> Vec<Endpoint> {
             "GET",
             "/plugins/index",
             "插件索引与升级状态",
-            json!({"url": "可选索引 HTTP(S) 地址", "mirror": "默认 false"}),
+            json!({"url": "可选索引 HTTP(S) 地址", "mirror": "可选布尔值，省略时使用系统插件镜像设置"}),
             Value::Null,
         ),
         (

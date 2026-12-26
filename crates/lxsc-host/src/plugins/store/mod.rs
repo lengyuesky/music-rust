@@ -28,6 +28,7 @@ use crate::{
     outbound::{OutboundClient, OutboundError, RequestOptions},
     plugins::supervisor::Supervisor,
     secret::random_token,
+    settings::SettingsService,
 };
 use archive::Package;
 pub(crate) use index::IndexView;
@@ -83,6 +84,7 @@ struct Shared {
     db: Db,
     supervisor: Supervisor,
     outbound: OutboundClient,
+    settings: SettingsService,
     root: PathBuf,
     staging_dir: PathBuf,
     backup_dir: PathBuf,
@@ -118,8 +120,17 @@ pub(crate) struct IndexInstall {
     pub(crate) version: String,
     #[serde(default)]
     pub(crate) upgrade: bool,
-    #[serde(default)]
-    pub(crate) mirror: bool,
+    #[serde(default, deserialize_with = "deserialize_if_present")]
+    pub(crate) expected_version: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_if_present")]
+    pub(crate) mirror: Option<bool>,
+}
+
+// 仅省略字段时使用缺省值，显式 null 必须通过与其它值相同的类型校验。
+pub(crate) fn deserialize_if_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize)]
@@ -151,6 +162,7 @@ impl PluginStore {
         db: Db,
         supervisor: Supervisor,
         outbound: OutboundClient,
+        settings: SettingsService,
     ) -> StoreResult<Self> {
         let data_dir = config.data_dir.clone();
         let (root, staging_dir, backup_dir) =
@@ -161,6 +173,7 @@ impl PluginStore {
             db,
             supervisor,
             outbound,
+            settings,
             root,
             staging_dir,
             backup_dir,
@@ -206,20 +219,33 @@ impl PluginStore {
         Ok(lock.lock_owned().await)
     }
 
-    pub(crate) async fn index(&self, url: Option<&str>, mirror: bool) -> StoreResult<IndexView> {
-        let (index, url) = self.read_index(url, mirror).await?;
+    // 旧客户端可显式覆盖本次开关。一次安装读取索引和下载包共用同一前缀。
+    fn mirror_prefix(&self, enabled: Option<bool>) -> Option<String> {
+        let settings = self.0.settings.snapshot();
+        enabled
+            .unwrap_or(settings.plugin_mirror_enabled)
+            .then(|| settings.plugin_mirror_url.clone())
+    }
+
+    pub(crate) async fn index(
+        &self,
+        url: Option<&str>,
+        mirror: Option<bool>,
+    ) -> StoreResult<IndexView> {
+        let prefix = self.mirror_prefix(mirror);
+        let (index, url) = self.read_index(url, prefix.as_deref()).await?;
         Ok(index::view(index, url, &self.0.db.plugins().await?))
     }
 
     async fn read_index(
         &self,
         url: Option<&str>,
-        mirror: bool,
+        mirror_prefix: Option<&str>,
     ) -> StoreResult<(PluginIndex, String)> {
         self.ensure_open()?;
         let original = index::url(url.unwrap_or(&self.0.default_index))?;
         let origin = original.to_string();
-        let request_url = index::apply_mirror(original, mirror)?;
+        let request_url = index::apply_mirror(original, mirror_prefix)?;
         let response = self
             .0
             .outbound
@@ -240,9 +266,34 @@ impl PluginStore {
     }
 
     pub(crate) async fn install_index(&self, request: IndexInstall) -> StoreResult<PluginRecord> {
+        // 在读取索引前取得管理记录，网络请求期间释放锁，提交时再在同一把锁下核对。
+        let expected = if let Some(expected_version) = request.expected_version.as_deref() {
+            if !request.upgrade
+                || (request.version != expected_version
+                    && !index::newer(&request.version, expected_version))
+            {
+                return Err(StoreError::Invalid(
+                    "指定 expectedVersion 时仅允许升级至更高版本或重装相同版本".into(),
+                ));
+            }
+            let _guard = self.lock_plugin(&request.id).await?;
+            let current = self
+                .0
+                .db
+                .plugin(&request.id)
+                .await?
+                .ok_or(StoreError::NotFound("升级目标尚未安装，请刷新后重试"))?;
+            if current.version != expected_version {
+                return Err(StoreError::Conflict("插件版本已变化，请刷新后重试".into()));
+            }
+            Some(Some(current))
+        } else {
+            None
+        };
         let permit = self.admit().await?;
+        let prefix = self.mirror_prefix(request.mirror);
         let (index, index_url) = self
-            .read_index(request.index_url.as_deref(), request.mirror)
+            .read_index(request.index_url.as_deref(), prefix.as_deref())
             .await?;
         let plugin = index
             .plugins
@@ -260,7 +311,7 @@ impl PluginStore {
             .download(
                 &version.url,
                 Some((&version.sha256, version.size)),
-                request.mirror,
+                prefix.as_deref(),
             )
             .await?;
         let package = self.unpack(downloaded).await?;
@@ -272,7 +323,7 @@ impl PluginStore {
                 url: Some(index_url),
             },
             request.upgrade,
-            None,
+            expected,
             permit,
         )
         .await
@@ -283,11 +334,12 @@ impl PluginStore {
         owner: i64,
         url: &str,
         upgrade: bool,
-        mirror: bool,
+        mirror: Option<bool>,
     ) -> StoreResult<Preview> {
         let permit = self.admit().await?;
         let origin_url = index::url(url)?.to_string();
-        let downloaded = self.download(&origin_url, None, mirror).await?;
+        let prefix = self.mirror_prefix(mirror);
+        let downloaded = self.download(&origin_url, None, prefix.as_deref()).await?;
         let package = self.unpack(downloaded).await?;
         self.stage(
             owner,

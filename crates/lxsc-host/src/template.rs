@@ -97,7 +97,7 @@ fn valid_target(url: &Url) -> bool {
     }
 }
 
-fn valid_percent_encoding(text: &str) -> bool {
+pub(crate) fn valid_percent_encoding(text: &str) -> bool {
     let mut bytes = text.bytes();
     while let Some(byte) = bytes.next() {
         if byte == b'%'

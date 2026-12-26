@@ -1,4 +1,4 @@
-import type { ErrorDetail, Page, SearchLine } from './types'
+import type { ErrorDetail, IndexView, Page, Plugin, SearchLine } from './types'
 
 const fallbackMessages: Record<string, string> = {
   unauthorized: '登录状态已失效，请重新登录', wrong_credentials: '用户名或口令不正确', forbidden: '没有权限执行此操作',
@@ -15,7 +15,10 @@ export class ApiError extends Error {
   constructor(detail: ErrorDetail, status = 0, now = Date.now()) {
     super(detail.message || fallbackMessages[detail.code] || '请求失败，请稍后重试')
     this.name = 'ApiError'; this.code = detail.code; this.status = status
-    this.retryAfterMs = Number.isFinite(detail.retryAfterMs) ? Math.max(0, detail.retryAfterMs ?? 0) : 0; this.retryAt = now + this.retryAfterMs; this.reason = detail.reason
+    this.retryAfterMs = Number.isFinite(detail.retryAfterMs) ? Math.max(0, detail.retryAfterMs ?? 0) : 0
+    // 倒计时显示按间隔刷新。没有等待要求时，上一帧的时间也应允许立即重试。
+    this.retryAt = this.retryAfterMs > 0 ? now + this.retryAfterMs : 0
+    this.reason = detail.reason
   }
 }
 export function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
@@ -69,6 +72,19 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   const response = await send(path, options)
   if (response.status === 204 || options.method === 'HEAD') return undefined as T
   try { return await response.json() as T } catch { throw new ApiError({ code: 'invalid_response', message: '服务器没有返回有效的 JSON 数据' }) }
+}
+export function fetchPluginIndex(indexUrl = ''): Promise<IndexView> {
+  const url = indexUrl.trim()
+  return api<IndexView>(url ? `/plugins/index?${new URLSearchParams({ url })}` : '/plugins/index')
+}
+export async function upgradeIndexPlugin(request: { indexUrl: string; id: string; version: string; expectedVersion: string }): Promise<Plugin> {
+  const { plugin } = await api<{ plugin: Plugin }>('/plugins/install/index', {
+    method: 'POST', body: { ...request, upgrade: true },
+  })
+  if (plugin.id !== request.id || plugin.version !== request.version) {
+    throw new ApiError({ code: 'conflict', message: '插件版本已变化，请刷新后检查' })
+  }
+  return plugin
 }
 export async function* parseNdjson<T>(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<SearchLine<T>> {
   const reader = stream.getReader()

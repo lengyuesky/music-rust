@@ -50,6 +50,8 @@ pub(crate) const KEYS: &[&str] = &[
     "searchLimit",
     "publicPlaylists",
     "serverName",
+    "pluginMirrorEnabled",
+    "pluginMirrorUrl",
     "networkAllowPrivate",
     "networkMaxConcurrent",
     "networkTimeoutMs",
@@ -115,6 +117,8 @@ pub(crate) struct SettingsValues {
     pub(crate) search_limit: u32,
     pub(crate) public_playlists: bool,
     pub(crate) server_name: String,
+    pub(crate) plugin_mirror_enabled: bool,
+    pub(crate) plugin_mirror_url: String,
     pub(crate) network_allow_private: bool,
     pub(crate) network_max_concurrent: usize,
     pub(crate) network_timeout_ms: u64,
@@ -147,6 +151,8 @@ impl Default for SettingsValues {
             search_limit: 20,
             public_playlists: false,
             server_name: "lxsc".into(),
+            plugin_mirror_enabled: false,
+            plugin_mirror_url: "https://gh-proxy.org/".into(),
             network_allow_private: false,
             network_max_concurrent: 8,
             network_timeout_ms: 60_000,
@@ -443,7 +449,7 @@ fn normalize_patch(mut patch: Settings) -> Result<Settings, SettingsError> {
                     .map_err(|_| invalid("不是协议 4.4 支持的音质"))?;
                 *value = json!(quality);
             }
-            "showBoards" | "publicPlaylists" | "networkAllowPrivate" => {
+            "showBoards" | "publicPlaylists" | "pluginMirrorEnabled" | "networkAllowPrivate" => {
                 if !value.is_boolean() {
                     return Err(invalid("必须是布尔值"));
                 }
@@ -453,6 +459,10 @@ fn normalize_patch(mut patch: Settings) -> Result<Settings, SettingsError> {
                 if name.trim().is_empty() || name.len() > 200 {
                     return Err(invalid("不能为空白且不能超过 200 字节"));
                 }
+            }
+            "pluginMirrorUrl" => {
+                let url = value.as_str().ok_or_else(|| invalid("必须是字符串"))?;
+                *value = Value::String(validation::normalize_plugin_mirror(url).map_err(&invalid)?);
             }
             "customLyricsURL" | "customCoverURL" => {
                 let url = value

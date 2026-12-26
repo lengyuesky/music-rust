@@ -126,7 +126,9 @@ Compose 还提供只读绑定某个本地插件目录的注释示例。它适合
 
 容器 `TZ=Asia/Shanghai` 影响运行环境；听歌统计按固定北京时间归日。容器里的 `127.0.0.1` 指容器自身，代理应使用容器实际可达的地址。公网限制关闭远端 DNS 捷径，`socks5h` 不会绕过逐跳目标检查。
 
-`defaultQuality`、`streamMode`、搜索平台、榜单可见性及 `networkAllowPrivate` / `networkMaxConcurrent` / `networkTimeoutMs` / `networkMaxBodyBytes` 都是**网页里的运行时设置**，保存到数据库并实时应用，不是启动 YAML 的键；代理仍只取启动配置。详见 [运行时设置](docs/web-api/settings.md)。
+`defaultQuality`、`streamMode`、搜索平台、榜单可见性及 `networkAllowPrivate` / `networkMaxConcurrent` / `networkTimeoutMs` / `networkMaxBodyBytes` 都是**网页里的运行时设置**，保存到数据库并实时应用。全局出站代理由启动配置 `proxy` 控制。详见 [运行时设置](docs/web-api/settings.md)。
+
+要加速 GitHub 上的插件索引和安装包，在「系统设置 → 插件镜像代理」开启镜像加速，填写可信的 HTTP(S) 地址前缀，例如 `https://mirror.example/gh/`，点击「保存本组」。首次引导、插件市场、手动 URL 安装和管理概览的一键更新共用此设置。镜像默认关闭，旧版浏览器中启用过的用户需要在系统设置中开启一次。
 
 ### 数据与备份
 

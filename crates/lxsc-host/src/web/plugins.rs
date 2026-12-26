@@ -25,7 +25,7 @@ use crate::{
     outbound::OutboundError,
     plugins::{
         client::CallError,
-        store::{IndexInstall, StoreError, UPLOAD_MAX_BYTES},
+        store::{IndexInstall, StoreError, UPLOAD_MAX_BYTES, deserialize_if_present},
         supervisor::PluginState,
     },
     router::{RESERVED_PREFIXES, matches_prefix},
@@ -460,8 +460,7 @@ pub(crate) async fn settings(
 #[serde(deny_unknown_fields)]
 pub(crate) struct IndexQuery {
     url: Option<String>,
-    #[serde(default)]
-    mirror: bool,
+    mirror: Option<bool>,
 }
 pub(crate) async fn index(
     State(state): State<AppState>,
@@ -498,8 +497,8 @@ struct UrlRequest {
     url: String,
     #[serde(default)]
     upgrade: bool,
-    #[serde(default)]
-    mirror: bool,
+    #[serde(default, deserialize_with = "deserialize_if_present")]
+    mirror: Option<bool>,
 }
 async fn preview_url(
     State(state): State<AppState>,
