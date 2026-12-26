@@ -20,6 +20,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/lx-0.1.1.tar.gz",
           "sha256": "c8b8566d0ed2fbe4105e5692da574be4e1d8ece401c9ecdeacf2a4d11ec2b018",
           "size": 7080703
+        },
+        {
+          "version": "0.1.2",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugins-sources-v0.1.2/lx-0.1.2.tar.gz",
+          "sha256": "5358f6b94084a5acf46213d3271d6e4d539c1f42058c0affdbb9e42f0094ecf7",
+          "size": 6654174
         }
       ]
     },
@@ -42,6 +49,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/chksz-0.1.1.tar.gz",
           "sha256": "c1bf6728a202e3a4e856933d43591951cfcf2c7cf1cdd94785dc06b3e8ee9b92",
           "size": 4404173
+        },
+        {
+          "version": "0.1.2",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugins-sources-v0.1.2/chksz-0.1.2.tar.gz",
+          "sha256": "6a4fa451de70bf9c5df9ee8dfe55078eae6a36f7e61b18a95d3252447cd5f7b4",
+          "size": 4132837
         }
       ]
     },
@@ -58,6 +72,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/meting-0.1.1.tar.gz",
           "sha256": "e856358ce10b20708b56fd8f47e3c398135dbfc04c6e8e7ce10c1af403fde4b4",
           "size": 4467677
+        },
+        {
+          "version": "0.1.2",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugins-sources-v0.1.2/meting-0.1.2.tar.gz",
+          "sha256": "345170ae49bb95cbd79f62f034c4781bf279c4f3e0368452a3a5b0d8b3130008",
+          "size": 4190821
         }
       ]
     },
