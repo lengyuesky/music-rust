@@ -1386,6 +1386,138 @@ async fn amcfy_换源提示到期后续读仍用已交付版本而新起播可�
     home.close().await;
 }
 
+async fn recent_events(state: &AppState, offset: i64) -> Vec<PlaybackEvent> {
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 1, offset, now_ms())
+        .await
+        .unwrap();
+    state
+        .db
+        .playback_log_detail(logs[0].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+}
+
+#[tokio::test]
+async fn 直链重试切歌返回只用缓存_再次起播仍能换链() {
+    let fixture =
+        make_fixture(&[("first", SourceRole::Normal), ("other", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let mut second_track = track("wy", "b");
+    second_track.id = Some(second_track.host_id());
+    state
+        .db
+        .cache_catalog_tracks(vec![second_track], now_ms())
+        .await
+        .unwrap();
+    let server = HttpAudio::start(audio("flac").await, StatusCode::OK, HeaderMap::new()).await;
+    let second = format!("{}?b", server.url);
+    let alternate = format!("{}?alternate", server.url);
+    for (key, url) in [("a", &server.url), ("b", &second)] {
+        fixture
+            .mock
+            .plan("first", key, Quality::Flac, Plan::url(url, Duration::ZERO));
+    }
+    let a = request(
+        Quality::Flac,
+        DeliveryPreference::Auto,
+        PlaybackPurpose::Stream,
+        true,
+    );
+    let mut b = a.clone();
+    b.track_id = "tr-wy-b".into();
+    let prepare = async |input: &PlaybackPrepareRequest, client: Arc<ClientRequest>| {
+        state
+            .playback
+            .prepare(input.clone(), None, client)
+            .await
+            .unwrap()
+            .ticket
+    };
+    let get = async |input: &PlaybackPrepareRequest, range: Option<&str>| {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = range {
+            headers.insert(header::RANGE, HeaderValue::from_str(value).unwrap());
+        }
+        let client = context(Method::GET, headers);
+        let ticket = prepare(input, client.clone()).await;
+        let response = media::deliver_web_audio(state, &ticket, 1, &client, None).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        response.headers()[header::LOCATION].clone()
+    };
+    assert_eq!(get(&a, None).await, server.url);
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=44-"));
+    let segment = context(Method::GET, headers);
+    let old_segment = prepare(&a, segment.clone()).await;
+    assert_eq!(get(&b, None).await, second);
+    fixture.mock.plan(
+        "other",
+        "a",
+        Quality::Flac,
+        Plan::url(&alternate, Duration::ZERO),
+    );
+    let before = fixture.mock.calls().len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(get(&a, None).await, server.url);
+    assert_eq!(fixture.mock.calls().len(), before);
+
+    // 上一轮已准备好的续读晚于新 A 交付，即使地址相同也不能结束新一轮重试。
+    let response = media::deliver_web_audio(state, &old_segment, 1, &segment, None).await;
+    assert_eq!(response.headers()[header::LOCATION], server.url);
+
+    // 仅准备、预检、首段探针和另一客户端的 B 起播都不能打断本机的 A 重试。
+    let abandoned = prepare(&b, context(Method::GET, HeaderMap::new())).await;
+    state.playback.0.tickets.expire_now(&abandoned);
+    state.playback.expire_tickets().await;
+    let client = context(Method::HEAD, HeaderMap::new());
+    let head = prepare(&b, client.clone()).await;
+    let response = media::deliver_web_audio(state, &head, 1, &client, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(get(&b, Some("bytes=0-1")).await, second);
+    let mut other = b.clone();
+    other.client.session = Some("other".into());
+    assert_eq!(get(&other, None).await, second);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+    let client = context(Method::GET, headers);
+    let retry = prepare(&a, client.clone()).await;
+    assert_eq!(fixture.mock.calls().len(), before + 1);
+
+    // 切到 B 时，上一轮 A 的换链票据还在路上。迟到的交付仍可供续读，
+    // 但再次点 A 时不应被它触发又一次换链。
+    assert_eq!(get(&b, None).await, second);
+    let response = media::deliver_web_audio(state, &retry, 1, &client, None).await;
+    assert_eq!(response.headers()[header::LOCATION], alternate);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(get(&a, None).await, alternate);
+    let events = recent_events(state, 0).await;
+    assert!(!events.iter().any(|event| event.stage == "redirect_retry"));
+    assert_eq!(get(&b, None).await, second);
+    assert_eq!(get(&a, Some("bytes=44-")).await, alternate);
+    assert_eq!(fixture.mock.calls().len(), before + 1);
+
+    // 反过来，若新 A 已经交付，旧 A 换链票据不能覆盖新起播的续读地址。
+    let mut a = a;
+    a.client.session = Some("late".into());
+    b.client.session = a.client.session.clone();
+    assert_eq!(get(&a, None).await, server.url);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let old = prepare(&a, client.clone()).await;
+    assert_eq!(get(&b, None).await, second);
+    assert_eq!(get(&a, None).await, server.url);
+    let response = media::deliver_web_audio(state, &old, 1, &client, None).await;
+    assert_eq!(response.headers()[header::LOCATION], alternate);
+    assert_eq!(get(&a, Some("bytes=44-")).await, server.url);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+}
+
 #[tokio::test]
 async fn 直链重试只认已交付的起播_并发只换一次_续播不重新请求原链() {
     let fixture =
@@ -1456,22 +1588,8 @@ async fn 直链重试只认已交付的起播_并发只换一次_续播不重新
     let before = fixture.mock.calls().len();
     let (a, b) = tokio::join!(prepare(None), prepare(Some("bytes=0-")));
     assert_eq!(fixture.mock.calls().len(), before + 1);
-    let recent_events = async |offset| {
-        let (logs, _) = state
-            .db
-            .playback_logs(Some(1), 1, offset, now_ms())
-            .await
-            .unwrap();
-        state
-            .db
-            .playback_log_detail(logs[0].id, Some(1), now_ms())
-            .await
-            .unwrap()
-            .unwrap()
-            .1
-    };
     for offset in [0, 1] {
-        let events = recent_events(offset).await;
+        let events = recent_events(state, offset).await;
         for stage in ["music_url_start", "music_url", "redirect_alternative"] {
             assert_eq!(
                 events.iter().filter(|e| e.stage == stage).count(),
@@ -1509,7 +1627,7 @@ async fn 直链重试只认已交付的起播_并发只换一次_续播不重新
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(deliver(prepare(None).await).await, other.url);
-    let events = recent_events(0).await;
+    let events = recent_events(state, 0).await;
     assert!(
         events
             .iter()

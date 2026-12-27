@@ -1170,9 +1170,21 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
         let playlist_id = playlist["playlist"]["id"].as_str().context("上传封面歌单 ID 缺失")?;
         let mut output = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(72, 40).write_to(&mut output, ImageFormat::Png)?;
-        let uploaded = web(&client, &base, &cookie, Method::POST, "/library/playlists/cover", Some(json!({"contentType":"image/png","dataB64":STANDARD.encode(output.into_inner())}))).await?;
+        let uploaded = web(&client, &base, &cookie, Method::POST, "/library/playlists/cover", Some(json!({"contentType":"image/png","dataB64":STANDARD.encode(output.get_ref())}))).await?;
         let cover_id = uploaded["coverId"].as_str().context("上传封面 ID 缺失")?;
         web(&client, &base, &cookie, Method::PATCH, &format!("/library/playlists/{playlist_id}"), Some(json!({"coverId":cover_id}))).await?;
+        let get_cover = || request(&client, &base, Method::GET, "/subsonic", "getCoverArt.view", &[("id", cover_id)]);
+        let original = get_cover().send().await?;
+        let etag = original.headers()[header::ETAG].clone();
+        ensure!(original.status() == StatusCode::OK && original.bytes().await?.as_ref() == output.get_ref().as_slice(), "省略尺寸应返回上传原图");
+        let zero = get_cover().query(&[("size", "0")]).send().await?;
+        ensure!(
+            zero.status() == StatusCode::OK && zero.headers()[header::CONTENT_TYPE] == "image/png"
+                && zero.headers()[header::ETAG] == etag && zero.bytes().await?.as_ref() == output.get_ref().as_slice(),
+            "size=0 应复用原图与校验值"
+        );
+        let cached = get_cover().query(&[("size", "00")]).header(header::IF_NONE_MATCH, etag).send().await?;
+        ensure!(cached.status() == StatusCode::NOT_MODIFIED && cached.bytes().await?.is_empty(), "size=00 应命中原图的条件请求");
         for mount in ["", "/subsonic"] {
             let post_cover = |id: &str, user: &str, password: &str| {
                 client.post(format!("{base}{mount}/rest/getCoverArt.view")).form(&[

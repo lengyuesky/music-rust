@@ -1174,6 +1174,33 @@ async fn 封面六类目标与尺寸均转交宿主且不读取图像正文() {
         assert!(call.body["target"].get(field).is_some(), "{field}");
         assert_eq!(call.body["size"], 4096);
     }
+    for (size, expected) in [
+        (None, None),
+        (Some("0"), None),
+        (Some("00"), None),
+        (Some(""), Some(300)),
+    ] {
+        let mut params = vec![("id", "tr-wy-song-0")];
+        if let Some(value) = size {
+            params.push(("size", value));
+        }
+        let response = fixture.get("getCoverArt", &params).await;
+        assert!(response.body.is_empty(), "size={size:?}");
+        assert_eq!(
+            response.headers[lxsc_proto::header::DELIVER_COVER],
+            "cover-ticket"
+        );
+        let call = fixture.calls("cover/prepare").pop().unwrap();
+        assert_eq!(call.body.get("size").map(|n| n.as_u64().unwrap()), expected);
+    }
+    let prepared = fixture.calls("cover/prepare").len();
+    for size in ["-1", "abc", "4294967296"] {
+        fixture
+            .get("getCoverArt", &[("id", "tr-wy-song-0"), ("size", size)])
+            .await
+            .error(10);
+    }
+    assert_eq!(fixture.calls("cover/prepare").len(), prepared);
     fixture
         .get("getCoverArt", &[("id", "https://untrusted.invalid/image")])
         .await

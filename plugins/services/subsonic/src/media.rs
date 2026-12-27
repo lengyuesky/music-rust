@@ -57,10 +57,15 @@ pub(crate) async fn handle(
         } else {
             return Err(ApiError::not_found());
         };
-        let size = if ctx.params.has("size") {
-            Some(ctx.params.positive("size", 300)?.min(4096))
-        } else {
-            None
+        let size = match ctx.params.get("size") {
+            // 空参数沿用 300，省略和显式 0 都向宿主请求原图。
+            "" => ctx.params.has("size").then_some(300),
+            value => {
+                let edge = value
+                    .parse::<u32>()
+                    .map_err(|_| ApiError::invalid("参数 size 必须是非负整数"))?;
+                (edge > 0).then_some(edge.min(4096))
+            }
         };
         let ticket = ctx
             .host

@@ -85,7 +85,7 @@ impl Playback {
         )
         .await;
         if built && let Some(redirect) = ticket.redirect {
-            redirect.delivered(&ticket.selected, ticket.request_started);
+            redirect.delivered(self, &ticket.selected, ticket.request_started);
         }
     }
     // 保留交付结果、HTTP 状态和诊断阶段的独立类型，统一更新日志及最终事件。

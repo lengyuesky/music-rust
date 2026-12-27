@@ -1,8 +1,8 @@
 //! 302 之后只有客户端能观察直连结果。短期内重复从头取流时，给该客户端一次换链机会。
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -58,11 +58,51 @@ struct Start {
     track_id: String,
     instance: String,
     url: DigestKey,
-    resumed: bool,
+    retry_ended: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Redirects(HashMap<DigestKey, (Instant, Arc<Mutex<History>>)>);
+pub(super) struct Redirects {
+    sessions: HashMap<DigestKey, Session>,
+    current: HashMap<DigestKey, Current>,
+}
+
+struct SessionKey {
+    client: DigestKey,
+    key: DigestKey,
+    original: String,
+}
+
+struct Session {
+    identity: Arc<SessionKey>,
+    last_used: Instant,
+    history: History,
+}
+
+struct Current {
+    identity: Arc<SessionKey>,
+    // 同曲即使更换音质也延续本轮。切走再返回后，各档旧计时都应结束。
+    since: Instant,
+    started: Instant,
+}
+
+impl Redirects {
+    fn history(&mut self, identity: &Arc<SessionKey>) -> Option<&mut History> {
+        let session = self.sessions.get_mut(&identity.key)?;
+        // 清缓存或逐出后，相同请求条件重建的记录不能接收旧票据。
+        if !Arc::ptr_eq(&session.identity, identity) {
+            return None;
+        }
+        // 仅在读取该曲时结算切歌，避免每次起播遍历所有历史。
+        if let Some(current) = self.current.get(&identity.client)
+            && let Some(last) = &mut session.history.last
+            && (current.identity.original != identity.original || last.at < current.since)
+        {
+            last.retry_ended = true;
+        }
+        Some(&mut session.history)
+    }
+}
 
 #[derive(Default)]
 struct History {
@@ -77,26 +117,39 @@ struct History {
 
 // 随票据传到交付阶段，放弃、过期或归属检查失败均不会切换后续分段的地址。
 pub(super) struct Redirect {
-    history: Arc<Mutex<History>>,
+    identity: Arc<SessionKey>,
     from_start: bool,
+    observed_start: Option<Instant>,
     requested: Quality,
     ttl: i64,
     retry: Option<Arc<Retry>>,
 }
 
 impl Redirect {
-    pub(super) fn delivered(self, selected: &Selected, started: Instant) {
+    pub(super) fn delivered(self, playback: &Playback, selected: &Selected, started: Instant) {
         let url = Sha256::digest(&selected.url).into();
-        let mut history = self.history.lock().unwrap();
+        let mut caches = playback.0.caches.lock().unwrap();
+        let redirects = &mut caches.redirects;
         if !self.from_start {
-            // 分段和起播可能并发准备。只结束同地址的重试计时，已发出的换链票据仍有效。
-            if let Some(last) = &mut history.last
+            // 首次起播与分段可并发准备。若分段已经见过一次起播，只能结束那一轮的计时。
+            if let Some(history) = redirects.history(&self.identity)
+                && let Some(last) = &mut history.last
                 && last.url == url
+                && self.observed_start.is_none_or(|at| last.at == at)
             {
-                last.resumed = true;
+                last.retry_ended = true;
             }
             return;
         }
+        // 切歌后才送达的旧票据仍可供续读，但不能开始新一轮重试。
+        let previous = redirects.current.get(&self.identity.client);
+        let late = previous.is_some_and(|current| started < current.started);
+        let since = previous
+            .filter(|current| current.identity.original == self.identity.original)
+            .map(|current| current.since);
+        let Some(history) = redirects.history(&self.identity) else {
+            return;
+        };
         if history.last.as_ref().is_some_and(|last| started < last.at) {
             return;
         }
@@ -133,9 +186,10 @@ impl Redirect {
                 history.offset = history.offset.wrapping_add(1);
             }
         } else if let Some(last) = history.last.as_ref()
+            && since.is_some_and(|since| last.at >= since)
             && last.url == url
             && (history.pending.strong_count() > 0
-                || (!last.resumed && now.duration_since(last.at) <= RETRY_WINDOW))
+                || (!last.retry_ended && now.duration_since(last.at) <= RETRY_WINDOW))
         {
             // 成组请求按首次跳转计时，避免密集重试持续推迟换链。
             return;
@@ -150,8 +204,18 @@ impl Redirect {
             track_id: selected.track.host_id(),
             instance: selected.candidate.id.clone(),
             url,
-            resumed: false,
+            retry_ended: late,
         });
+        if !late {
+            redirects.current.insert(
+                self.identity.client,
+                Current {
+                    identity: self.identity,
+                    since: since.unwrap_or(now),
+                    started,
+                },
+            );
+        }
     }
 }
 
@@ -188,7 +252,13 @@ impl Playback {
                 .headers
                 .get(header::USER_AGENT)
                 .map_or(&[][..], |s| s.as_bytes()),
-            // HEAD 预检需读取后续 GET 的同一份资源，交付策略仍按实际方法决定。
+        ] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        let client = hash.clone().finalize().into();
+        // HEAD 预检需读取后续 GET 的同一份资源，交付策略仍按实际方法决定。
+        for part in [
             options.condition_key_for(track, false).as_bytes(),
             quality.as_str().as_bytes(),
         ] {
@@ -198,25 +268,41 @@ impl Playback {
         let key = hash.finalize().into();
         let now = Instant::now();
         let mut caches = self.0.caches.lock().unwrap();
-        let sessions = &mut caches.redirects.0;
-        sessions.retain(|_, (at, _)| now.duration_since(*at) < MAX_AGE);
-        if context.method == Method::HEAD && !sessions.contains_key(&key) {
-            return None;
-        }
-        if sessions.len() >= MAX_SESSIONS
+        let Redirects { sessions, current } = &mut caches.redirects;
+        let previous_count = sessions.len();
+        sessions.retain(|_, session| now.duration_since(session.last_used) < MAX_AGE);
+        if context.method != Method::HEAD
+            && sessions.len() >= MAX_SESSIONS
             && !sessions.contains_key(&key)
             && let Some(oldest) = sessions
                 .iter()
-                .min_by_key(|(_, (at, _))| *at)
+                .min_by_key(|(_, session)| session.last_used)
                 .map(|(key, _)| *key)
         {
             sessions.remove(&oldest);
         }
-        let (last_used, history) = sessions.entry(key).or_insert_with(|| (now, Arc::default()));
-        *last_used = now;
+        // 即使刚起播的曲目先被逐出，其余曲目仍需知道这台设备已切歌。
+        if sessions.len() != previous_count {
+            let clients: HashSet<_> = sessions.values().map(|s| s.identity.client).collect();
+            current.retain(|client, _| clients.contains(client));
+        }
+        if context.method == Method::HEAD && !sessions.contains_key(&key) {
+            return None;
+        }
+        let session = sessions.entry(key).or_insert_with(|| Session {
+            identity: Arc::new(SessionKey {
+                client,
+                key,
+                original: request.track_id.clone(),
+            }),
+            last_used: now,
+            history: History::default(),
+        });
+        session.last_used = now;
         Some(Redirect {
-            history: history.clone(),
+            identity: session.identity.clone(),
             from_start,
+            observed_start: session.history.last.as_ref().map(|last| last.at),
             requested: quality,
             ttl: options.ttl,
             retry: None,
@@ -234,7 +320,10 @@ impl Playback {
         // 强制跳转时跨平台首播的共享提示仅保留 5 秒。预检和分段可继续
         // 查找本次已交付的曲目，但必须使用仍在有效期内的同一地址。
         let (alternate, previous) = {
-            let history = session.history.lock().unwrap();
+            let mut caches = self.0.caches.lock().unwrap();
+            let Some(history) = caches.redirects.history(&session.identity) else {
+                return Ok(None);
+            };
             let previous = history
                 .last
                 .as_ref()
@@ -302,11 +391,12 @@ impl Playback {
             );
             return Ok(Some(selected));
         }
-        let mut history = session.history.lock().unwrap();
-        if history
-            .alternate
-            .as_ref()
-            .is_some_and(|url| url.created_at == cached.created_at)
+        let mut caches = self.0.caches.lock().unwrap();
+        if let Some(history) = caches.redirects.history(&session.identity)
+            && history
+                .alternate
+                .as_ref()
+                .is_some_and(|url| url.created_at == cached.created_at)
         {
             history.alternate = None;
         }
@@ -323,12 +413,15 @@ impl Playback {
     ) -> Selected {
         // 同一批重试共用取链任务和截止时间。最后一个等待者离开时才取消。
         let retry = {
-            let mut history = session.history.lock().unwrap();
+            let mut caches = self.0.caches.lock().unwrap();
+            let Some(history) = caches.redirects.history(&session.identity) else {
+                return selected;
+            };
             let Some(last) = history.last.as_ref() else {
                 return selected;
             };
             let gap = started.saturating_duration_since(last.at);
-            if last.resumed
+            if last.retry_ended
                 || !(MIN_RETRY..=RETRY_WINDOW).contains(&gap)
                 || history.retry_after.is_some_and(|at| started < at)
                 || last.url != DigestKey::from(Sha256::digest(&selected.url))
@@ -338,7 +431,7 @@ impl Playback {
             if let Some(retry) = history.pending.upgrade() {
                 retry
             } else {
-                let retry = self.shared_alternative(&selected, options, &history);
+                let retry = self.shared_alternative(&selected, options, history);
                 history.pending = Arc::downgrade(&retry);
                 retry
             }
