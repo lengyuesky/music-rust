@@ -119,20 +119,12 @@ async fn deliver_ticket(
         if let Some(disposition) = disposition {
             response = response.header(header::CONTENT_DISPOSITION, disposition);
         }
+        let response = response.body(Body::empty());
         state
             .playback
-            .finish_delivery(
-                ticket.log.take(),
-                selected,
-                "success",
-                StatusCode::FOUND,
-                "redirect",
-                None,
-                std::time::Duration::ZERO,
-            )
+            .finish_redirect(ticket, response.is_ok())
             .await;
         return response
-            .body(Body::empty())
             .unwrap_or_else(|_| PlaybackError::unavailable("exhausted").into_response());
     }
     let upstream = match ticket.response.take() {

@@ -1,4 +1,4 @@
-import type { ArtistRef, AlbumRef, Playlist, Quality, Track } from '../types'
+import type { ArtistRef, AlbumRef, PlaybackEvent, PlaybackLog, Playlist, Quality, Track } from '../types'
 export const qualityOptions: { label: string; value: Quality }[] = [
   { label: '128k · 标准', value: '128k' }, { label: '192k · 较高', value: '192k' }, { label: '320k · 高品质', value: '320k' },
   { label: 'FLAC · 无损', value: 'flac' }, { label: '24 bit · 高解析', value: 'flac24bit' }, { label: '母带', value: 'master' },
@@ -20,9 +20,28 @@ const capabilityLabels: Record<string, string> = {
 const platformNames: Record<string, string> = { wy: '网易云', tx: 'QQ 音乐', kw: '酷我', kg: '酷狗', mg: '咪咕' }
 export function platformName(id: string, name?: string): string { return platformNames[id] ?? (name || id) }
 export function label(value: string | null | undefined): string { return value ? capabilityLabels[value] ?? labels[value] ?? value : '—' }
-// fallback 在别处表示音源角色，播放时间线里表示走到了兜底这一步。
-export function eventLabel(stage: string): string { return stage === 'fallback' ? '尝试兜底音源' : label(stage) }
+const eventLabels: Record<string, string> = {
+  fallback: '尝试兜底音源',
+  redirect: '服务端返回跳转地址',
+  redirect_start: '从头请求',
+  redirect_range: '分段请求',
+  redirect_retry: '重复起播，尝试其他直链',
+  redirect_alternative: '已选用备用直链',
+  redirect_reuse: '未找到备用直链，沿用原地址',
+  redirect_resume: '沿用本次起播的备用直链',
+}
+export function eventLabel(stage: string): string { return eventLabels[stage] ?? label(stage) }
+export function showEventElapsed(event: Pick<PlaybackEvent, 'stage' | 'elapsedMs'>): boolean {
+  // 旧版宿主用 0 占位，未测量返回跳转地址的耗时。
+  return event.elapsedMs !== null && !(event.stage === 'redirect' && event.elapsedMs === 0)
+}
 export function statusType(state: string | null | undefined): 'success' | 'warning' | 'error' | 'default' { return state === 'ready' || state === 'success' || state === 'updated' ? 'success' : ['fault', 'failed', 'load_failed'].includes(state ?? '') ? 'error' : ['starting', 'backoff', 'stopping', 'waiting_plugin', 'checking', 'unconfigured', 'preparing'].includes(state ?? '') ? 'warning' : 'default' }
+export function playbackResult(log: Pick<PlaybackLog, 'delivery' | 'outcome' | 'status'>): { label: string; type: ReturnType<typeof statusType> } {
+  if (log.outcome === 'success' && (log.delivery === 'redirect' || log.status === '302')) {
+    return { label: '已返回跳转', type: 'default' }
+  }
+  return { label: label(log.outcome), type: statusType(log.outcome) }
+}
 export function playlistOptionLabel(playlist: Playlist, currentUserId?: number): string {
   if (currentUserId && playlist.ownerId === currentUserId) return playlist.name
   return `${playlist.name}（${playlist.ownerName}${playlist.public ? '' : ' · 私有'}）`

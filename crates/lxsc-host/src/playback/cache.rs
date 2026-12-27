@@ -30,6 +30,7 @@ pub(super) type ProbeFlight = (
 );
 #[derive(Default)]
 pub(super) struct Caches {
+    pub redirects: super::redirect::Redirects,
     pub waves: std::collections::HashMap<(String, lxsc_proto::Quality), super::policy::WaveHistory>,
     pub exhausted: BTreeMap<String, (u8, i64)>,
     pub final_failed: BTreeMap<String, (u8, i64)>,

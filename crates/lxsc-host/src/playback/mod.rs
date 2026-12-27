@@ -7,6 +7,7 @@ mod delivery;
 mod plan;
 mod policy;
 mod race;
+mod redirect;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -177,13 +178,16 @@ pub(super) struct Options {
     gate: Arc<tokio::sync::Semaphore>,
 }
 impl Options {
+    fn can_redirect_get(&self) -> bool {
+        self.mode == StreamMode::ForceRedirect
+            || (self.mode == StreamMode::Redirect && self.preference == DeliveryPreference::Auto)
+    }
     pub(super) fn delivery(&self, url: &str) -> MediaDelivery {
         if self.mode == StreamMode::ForceRedirect {
             return MediaDelivery::Redirect;
         }
         if self.head
-            || self.mode == StreamMode::Proxy
-            || self.preference == DeliveryPreference::Proxy
+            || !self.can_redirect_get()
             || (self.secure && url::Url::parse(url).is_ok_and(|u| u.scheme() == "http"))
         {
             MediaDelivery::Proxy
@@ -192,12 +196,15 @@ impl Options {
         }
     }
     pub(super) fn condition_key(&self, track: &Track) -> String {
+        self.condition_key_for(track, self.head)
+    }
+    fn condition_key_for(&self, track: &Track, head: bool) -> String {
         format!(
             "{}:{:?}:{}:{}:{}",
             track.host_id(),
             self.preference,
             self.secure,
-            self.head,
+            head,
             self.fingerprint
         )
     }
@@ -518,10 +525,11 @@ impl Playback {
                 quality,
                 events.clone(),
                 log.as_ref().map(|log| log.id),
+                request_started,
             )
             .await;
         match result {
-            Ok((selected, delivery, response, permit, if_range)) => {
+            Ok((selected, delivery, response, permit, if_range, redirect)) => {
                 if let Some(value) = log.as_mut() {
                     value.resolved_track_id = Some(selected.track.host_id());
                     value.instance_id = Some(selected.candidate.id.clone());
@@ -558,6 +566,7 @@ impl Playback {
                     permit,
                     log: log.clone(),
                     request_started,
+                    redirect,
                     expires: Instant::now() + Duration::from_secs(30),
                 };
                 self.expire_tickets().await;
@@ -592,6 +601,7 @@ impl Playback {
         quality: Quality,
         events: TraceEvents,
         log_id: Option<i64>,
+        request_started: Instant,
     ) -> Result<
         (
             Selected,
@@ -599,10 +609,11 @@ impl Playback {
             Option<crate::outbound::Response>,
             Option<AdmissionPermit>,
             Option<HeaderValue>,
+            Option<redirect::Redirect>,
         ),
         PlaybackError,
     > {
-        let started = Instant::now();
+        let metadata_started = Instant::now();
         let track = self
             .0
             .catalog
@@ -625,7 +636,7 @@ impl Playback {
             Some(quality),
             false,
             track.as_ref().err().map(|e| e.0.code.as_str()),
-            started.elapsed(),
+            metadata_started.elapsed(),
         );
         if let Some(id) = log_id
             && let Err(error) = self
@@ -640,10 +651,6 @@ impl Playback {
         self.0.sources.ensure_platform(&track.platform).await;
         let fingerprint = self.sync_configuration().await?;
         let options = self.options(request, &context, fingerprint);
-        let selected = self
-            .resolve_shared(track, quality, options.clone(), events.clone())
-            .await?;
-        let delivery = options.delivery(&selected.url);
         let if_range = effective_if_range(request, &context)?;
         let range = context
             .headers
@@ -656,11 +663,62 @@ impl Playback {
         {
             return Err(PlaybackError::range());
         }
+        let mut redirect = self.redirect_session(request, &context, &track, quality, &options);
+        let mut selected = if let Some(session) = &redirect
+            && let Some(resumed) = self
+                .resume_redirect(session, &track, &options, &events)
+                .await?
+        {
+            resumed
+        } else {
+            self.resolve_shared(track, quality, options.clone(), events.clone())
+                .await?
+        };
+        let delivery = options.delivery(&selected.url);
         if request.purpose == PlaybackPurpose::Download
             && delivery == MediaDelivery::Redirect
             && range.is_some_and(|range| !range.redirect_safe(selected.media.length))
         {
             return Err(PlaybackError::range());
+        }
+        if delivery == MediaDelivery::Redirect
+            && request.purpose == PlaybackPurpose::Stream
+            && context.method == Method::GET
+        {
+            let from_start = if_range.is_none()
+                && (!context.headers.contains_key(header::RANGE)
+                    || matches!(
+                        range,
+                        Some(ByteRange::From {
+                            start: 0,
+                            end: None
+                        })
+                    ));
+            events.extend(vec![crate::db::PlaybackEvent {
+                at: now_ms(),
+                stage: if from_start {
+                    "redirect_start"
+                } else {
+                    "redirect_range"
+                }
+                .into(),
+                ..Default::default()
+            }]);
+            if let Some(session) = &mut redirect
+                && from_start
+            {
+                selected = self
+                    .retry_redirect(session, selected, &options, &events, request_started)
+                    .await;
+            } else if !range.is_some_and(|range| match range {
+                ByteRange::From { start, .. } => start > 0,
+                ByteRange::Suffix(count) => selected.media.length.is_some_and(|len| count < len),
+            }) {
+                // 首段小范围探测不计为起播或续播。
+                redirect = None;
+            }
+        } else {
+            redirect = None;
         }
         let mut response = None;
         let mut permit = None;
@@ -699,7 +757,7 @@ impl Playback {
                 tracing::warn!(code=%error.protocol().code,"播放曲目元数据持久化失败");
             }
         }
-        Ok((selected, delivery, response, permit, if_range))
+        Ok((selected, delivery, response, permit, if_range, redirect))
     }
 
     pub(crate) async fn open_proxy(

@@ -6,7 +6,10 @@ use std::{
     io::Cursor,
     os::unix::fs::PermissionsExt as _,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -295,6 +298,7 @@ struct AudioState {
     bytes: Arc<Vec<u8>>,
     requests: Arc<Mutex<Vec<HeaderMap>>>,
     first_probe: Option<Arc<ProbeGate>>,
+    reject_player: Arc<AtomicBool>,
 }
 
 struct LocalAudio {
@@ -318,6 +322,14 @@ async fn serve_audio(State(state): State<AudioState>, request: Request) -> Respo
     if first && let Some(gate) = state.first_probe {
         gate.started.notify_one();
         gate.release.notified().await;
+    }
+    if state.reject_player.load(Ordering::Relaxed)
+        && request.headers().contains_key("x-test-player")
+    {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Body::empty())
+            .unwrap();
     }
     let total = state.bytes.len();
     let mut start = 0;
@@ -416,6 +428,7 @@ async fn local_audio(first_probe: Option<Arc<ProbeGate>>) -> Result<LocalAudio> 
         bytes: Arc::new(generated.stdout),
         requests: Arc::new(Mutex::new(Vec::new())),
         first_probe,
+        reject_player: Arc::default(),
     };
     let app = Router::new()
         .route("/audio", get(serve_audio))
@@ -984,6 +997,82 @@ async fn 真实宿主强制直链并发_head_和_get_共用一次准备且仅_ge
             "上游应只收到一次首段探测，实际请求数为 {}",
             requests.len()
         );
+        Ok(())
+    }
+    .await;
+    host.shutdown().await?;
+    result
+}
+
+#[tokio::test]
+async fn amcfy_直链被拒后从头重试换链且仅本会话续播沿用备用链() -> Result<()> {
+    let upstreams = [local_audio(None).await?, local_audio(None).await?];
+    let (_directory, db, host) = audio_host("force_redirect").await?;
+    let result = async {
+        let client = client()?;
+        let base = base(&host);
+        let cookie = cookie(&client, &base).await?;
+        for upstream in &upstreams {
+            add_audio_source(&host, &client, &cookie, &upstream.url).await?;
+        }
+        let redirect = async |session: &str, range: &str| {
+            let response = request(
+                &client,
+                &base,
+                Method::GET,
+                "",
+                "stream",
+                &[
+                    ("id", "tr-sx-sample"),
+                    ("quality", "320k"),
+                    ("c", "Amcfy"),
+                    ("session", session),
+                ],
+            )
+            .header(header::RANGE, range)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+            ensure!(response.status() == StatusCode::FOUND, "取流未返回 302");
+            let location = response.headers().get(header::LOCATION).context("缺少跳转地址")?;
+            upstreams
+                .iter()
+                .position(|upstream| location == upstream.url.as_str())
+                .context("跳转目标超出本地测试音源")
+        };
+        let follow = async |index: usize| {
+            client
+                .get(&upstreams[index].url)
+                .header("x-test-player", "Amcfy")
+                .header(header::RANGE, "bytes=0-")
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)
+        };
+
+        // 按首次实际跳转选择拒绝客户端的音源，宿主探测始终能读到音频。
+        let first = redirect("phone", "bytes=0-").await?;
+        upstreams[first].state.reject_player.store(true, Ordering::Relaxed);
+        ensure!(follow(first).await?.status() == StatusCode::FORBIDDEN, "首链未拒绝客户端");
+        sleep(Duration::from_millis(500)).await;
+        let retry = redirect("phone", "bytes=0-").await?;
+        ensure!(retry != first, "从头重试仍返回刚被拒绝的直链");
+        let audio = follow(retry).await?;
+        ensure!(
+            audio.status() == StatusCode::PARTIAL_CONTENT
+                && audio.bytes().await?.as_ref() == upstreams[retry].state.bytes.as_slice(),
+            "客户端未从备用链取得完整音频"
+        );
+        ensure!(redirect("phone", "bytes=100-").await? == retry, "续播未沿用备用链");
+        ensure!(redirect("tablet", "bytes=0-").await? == first, "换链影响了另一会话");
+        let stages: i64 = db.main_read(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(DISTINCT stage) FROM playback_events WHERE stage IN ('redirect_retry','redirect_alternative')",
+                [],
+                |row| row.get(0),
+            )?)
+        }).await?;
+        ensure!(stages == 2, "缺少直链重试或换链事件");
         Ok(())
     }
     .await;

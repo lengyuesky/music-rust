@@ -6,7 +6,7 @@ import { shouldCheckPayloadUpdate } from '../src/utils/files'
 import { addListeningInterval, beijingDay } from '../src/utils/progress'
 import { pluginMirrorUrlError, settingDefaults, settingGroups } from '../src/settings'
 import { compatibleVersions, dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchTitle, dispatchExcludedReason, dispatchHighestQualities, dispatchOthers, dispatchPatchBody, dispatchPlatforms, dispatchRemaining, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, pluginUpdateVersion, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
-import { eventLabel, label, platformName, playlistOptionLabel } from '../src/utils/format'
+import { eventLabel, label, platformName, playbackResult, playlistOptionLabel, showEventElapsed } from '../src/utils/format'
 import type { DispatchPlan, DispatchPlanItem, FieldSpec, FieldValue, IndexPlugin, Playlist, PluginKind, SourceInstance, SourceManifest } from '../src/types'
 
 describe('LRC 时间戳与多语言对齐', () => {
@@ -318,6 +318,34 @@ describe('音源播放调度', () => {
     expect(eventLabel('fallback')).toBe('尝试兜底音源'); expect(label('fallback')).toBe('兜底音源')
     expect(['normal_timeout', 'source_paused', 'tier_advance'].map(eventLabel)).toEqual(['主力超时，转兜底', '音源暂停中，已跳过', '进入下一层'])
     expect(['proxy_response', 'proxy_first_frame', 'proxy_copy'].map(eventLabel)).toEqual(['代理响应头', '代理首帧', '代理传输'])
+  })
+})
+describe('最近播放诊断', () => {
+  it('直链跳转显示中性结果，兼容缺少交付方式或状态码的记录', () => {
+    const redirected = { label: '已返回跳转', type: 'default' }
+    expect(playbackResult({ outcome: 'success', delivery: 'redirect', status: '302' })).toEqual(redirected)
+    expect(playbackResult({ outcome: 'success', delivery: null, status: '302' })).toEqual(redirected)
+    expect(playbackResult({ outcome: 'success', delivery: 'redirect', status: null })).toEqual(redirected)
+    expect(playbackResult({ outcome: 'success', delivery: 'proxy', status: '206' })).toEqual({ label: '成功', type: 'success' })
+    expect(label('success')).toBe('成功')
+  })
+  it('直链准备、失败和中断保留实际状态', () => {
+    expect(playbackResult({ outcome: 'prepared', delivery: 'redirect', status: '200' })).toEqual({ label: '已准备', type: 'default' })
+    expect(playbackResult({ outcome: 'failed', delivery: 'redirect', status: '502' })).toEqual({ label: '失败', type: 'error' })
+    expect(playbackResult({ outcome: 'interrupted', delivery: 'redirect', status: null })).toEqual({ label: '中断', type: 'default' })
+  })
+  it('时间线区分请求类型、重试和直链选择结果', () => {
+    expect(label('redirect')).toBe('直链跳转')
+    expect(['redirect_start', 'redirect_range', 'redirect'].map(eventLabel)).toEqual(['从头请求', '分段请求', '服务端返回跳转地址'])
+    expect(['redirect_retry', 'redirect_alternative', 'redirect_reuse', 'redirect_resume'].map(eventLabel)).toEqual([
+      '重复起播，尝试其他直链', '已选用备用直链', '未找到备用直链，沿用原地址', '沿用本次起播的备用直链',
+    ])
+  })
+  it('显示跳转耗时，略过旧版跳转事件的零值占位', () => {
+    expect(showEventElapsed({ stage: 'redirect', elapsedMs: 125 })).toBe(true)
+    expect(showEventElapsed({ stage: 'redirect', elapsedMs: 0 })).toBe(false)
+    expect(showEventElapsed({ stage: 'redirect', elapsedMs: null })).toBe(false)
+    expect(showEventElapsed({ stage: 'media_probe', elapsedMs: 0 })).toBe(true)
   })
 })
 describe('管理员跨用户歌单选项标签', () => {

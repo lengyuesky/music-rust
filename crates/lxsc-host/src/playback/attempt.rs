@@ -325,7 +325,6 @@ impl Playback {
             configuration: options.fingerprint.clone(),
             origin_key: key.into(),
         };
-        self.cache_selected(&selected, lane.original, options).await;
         Ok(selected)
     }
 
@@ -354,6 +353,19 @@ impl Playback {
         let Some(cached) = cached else {
             return Ok(None);
         };
+        self.verify_cached_url(cached, track, options, key, events)
+            .await
+    }
+
+    pub(super) async fn verify_cached_url(
+        &self,
+        cached: PlaybackUrl,
+        track: &Track,
+        options: &Options,
+        key: &str,
+        events: &TraceEvents,
+    ) -> Result<Option<Selected>, PlaybackError> {
+        let quality = cached.quality;
         let candidate = [SourceRole::Normal, SourceRole::Fallback]
             .into_iter()
             .flat_map(|role| {
@@ -530,7 +542,12 @@ impl Playback {
         result
     }
 
-    async fn cache_selected(&self, selected: &Selected, requested: Quality, options: &Options) {
+    pub(super) async fn cache_selected(
+        &self,
+        selected: &Selected,
+        requested: Quality,
+        options: &Options,
+    ) {
         let Some(ttl) = cache_ttl(
             options.ttl,
             requested,
@@ -541,7 +558,8 @@ impl Playback {
             return;
         };
         let now = now_ms();
-        for quality in [selected.cache_quality, requested] {
+        let extra = (requested != selected.cache_quality).then_some(requested);
+        for quality in std::iter::once(selected.cache_quality).chain(extra) {
             let value = PlaybackUrl {
                 quality,
                 expires_at: ttl.map_or(0, |ttl| now.saturating_add(ttl)),

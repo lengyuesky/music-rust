@@ -1259,6 +1259,200 @@ async fn amcfy_冷启动同档换源且强制跳转的_head_和_get_复用验证
 }
 
 #[tokio::test]
+async fn 直链重试只认已交付的起播_并发只换一次_续播不重新请求原链() {
+    let fixture =
+        make_fixture(&[("first", SourceRole::Normal), ("other", SourceRole::Normal)]).await;
+    let state = &fixture.state;
+    let bytes = audio("flac").await;
+    let first = HttpAudio::start(bytes.clone(), StatusCode::OK, HeaderMap::new()).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ETAG, HeaderValue::from_static(r#""alternate""#));
+    let other = HttpAudio::start(bytes, StatusCode::OK, headers).await;
+    fixture.mock.plan(
+        "first",
+        "a",
+        Quality::Flac,
+        Plan::url(&first.url, Duration::ZERO),
+    );
+    fixture.mock.plan(
+        "other",
+        "a",
+        Quality::Flac,
+        Plan::url(&other.url, Duration::from_secs(10)),
+    );
+    let input = request(
+        Quality::Flac,
+        DeliveryPreference::Auto,
+        PlaybackPurpose::Stream,
+        true,
+    );
+    let prepare = async |range: Option<&'static str>| {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = range {
+            headers.insert(header::RANGE, HeaderValue::from_static(value));
+        }
+        let client = context(Method::GET, headers);
+        let prepared = state
+            .playback
+            .prepare(input.clone(), None, client.clone())
+            .await
+            .unwrap();
+        (prepared.ticket, client)
+    };
+    let deliver = async |(ticket, client): (String, Arc<ClientRequest>)| {
+        let response = media::deliver_web_audio(state, &ticket, 1, &client, None).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        response.headers()[header::LOCATION].clone()
+    };
+    let abandoned = prepare(None).await;
+    state.playback.0.tickets.expire_now(&abandoned.0);
+    state.playback.expire_tickets().await;
+    fixture.mock.plan(
+        "other",
+        "a",
+        Quality::Flac,
+        Plan::url(&other.url, Duration::from_millis(80)),
+    );
+    // 并发准备的分段在起播之后交付，也要结束本轮重试计时。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (start, part) = tokio::join!(prepare(None), prepare(Some("bytes=44-")));
+    assert_eq!(deliver(start).await, first.url);
+    assert_eq!(deliver(part).await, first.url);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(deliver(prepare(None).await).await, first.url);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(deliver(prepare(Some("bytes=0-1")).await).await, first.url);
+    let before = fixture.mock.calls().len();
+    let (a, b) = tokio::join!(prepare(None), prepare(Some("bytes=0-")));
+    assert_eq!(fixture.mock.calls().len(), before + 1);
+    // 换链票据尚未交付，短探针与原地址的续读均不应使票据失效。
+    assert_eq!(deliver(prepare(Some("bytes=0-1")).await).await, first.url);
+    assert_eq!(deliver(prepare(Some("bytes=44-")).await).await, first.url);
+    assert_eq!(deliver(a).await, other.url);
+    assert_eq!(deliver(b).await, other.url);
+    let client = context(Method::HEAD, HeaderMap::new());
+    let head = state
+        .playback
+        .prepare(input.clone(), None, client.clone())
+        .await
+        .unwrap();
+    assert_eq!(head.media.delivery, MediaDelivery::Proxy);
+    let response = media::deliver_web_audio(state, &head.ticket, 1, &client, None).await;
+    assert_eq!(response.headers()[header::ETAG], r#""alternate""#);
+    first.close().await;
+    state.playback.0.caches.lock().unwrap().probes.clear();
+    assert_eq!(deliver(prepare(Some("bytes=-128")).await).await, other.url);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(deliver(prepare(None).await).await, other.url);
+    assert_eq!(fixture.mock.calls().len(), before + 1);
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    other.close().await;
+}
+
+#[tokio::test]
+async fn 直链重试忽略相同地址和降档_超时后沿用原链并限制反复取链() {
+    let fixture = make_fixture(&[
+        ("main", SourceRole::Normal),
+        ("copy", SourceRole::Normal),
+        ("slow", SourceRole::Normal),
+        ("lower", SourceRole::Normal),
+    ])
+    .await;
+    let state = &fixture.state;
+    let bytes = audio("flac").await;
+    let server = HttpAudio::start(bytes.clone(), StatusCode::OK, HeaderMap::new()).await;
+    let lower = HttpAudio::start(bytes, StatusCode::OK, HeaderMap::new()).await;
+    fixture.mock.plan(
+        "main",
+        "a",
+        Quality::Flac,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    for id in ["copy", "slow", "lower"] {
+        fixture.mock.plan(
+            id,
+            "a",
+            Quality::Flac,
+            Plan::url(&server.url, Duration::from_secs(10)),
+        );
+    }
+    let start = async |record| {
+        let client = context(Method::GET, HeaderMap::new());
+        let input = request(
+            Quality::Flac,
+            DeliveryPreference::Auto,
+            PlaybackPurpose::Stream,
+            record,
+        );
+        let prepared = state
+            .playback
+            .prepare(input, None, client.clone())
+            .await
+            .unwrap();
+        let response = media::deliver_web_audio(state, &prepared.ticket, 1, &client, None).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(response.headers()[header::LOCATION], server.url);
+    };
+    start(true).await;
+    fixture.mock.plan(
+        "copy",
+        "a",
+        Quality::Flac,
+        Plan::url(&server.url, Duration::ZERO),
+    );
+    let mut downgraded = Plan::url(&lower.url, Duration::ZERO);
+    downgraded.result.as_mut().unwrap().quality = Some(Quality::K320);
+    fixture.mock.plan("lower", "a", Quality::Flac, downgraded);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = fixture.mock.calls().len();
+    // 第一个请求在慢源仍在途时取消，等待者应继续原尝试，不能重新取三次链。
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let cancelled = tokio::time::timeout(Duration::from_millis(650), start(false));
+        let waiter = async {
+            while fixture.mock.in_flight.load(Ordering::Acquire) == 0 {
+                tokio::task::yield_now().await;
+            }
+            start(true).await;
+        };
+        let (result, ()) = tokio::join!(cancelled, waiter);
+        assert!(result.is_err());
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.mock.calls().len(), before + 3);
+    assert_eq!(fixture.mock.in_flight.load(Ordering::Acquire), 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    start(true).await;
+    assert_eq!(fixture.mock.calls().len(), before + 3);
+    let (logs, _) = state
+        .db
+        .playback_logs(Some(1), 5, 0, now_ms())
+        .await
+        .unwrap();
+    assert!(
+        logs.iter()
+            .all(|log| log.quality.as_deref() == Some("flac"))
+    );
+    let (_, events) = state
+        .db
+        .playback_log_detail(logs[1].id, Some(1), now_ms())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(events.iter().any(|e| e.stage == "redirect_reuse"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.stage == "redirect" && e.elapsed_ms >= Some(1100))
+    );
+    state.playback.shutdown().await;
+    state.sources.shutdown().await;
+    server.close().await;
+    lower.close().await;
+}
+
+#[tokio::test]
 async fn 提前换源满并发时只替换一路且失败后可重试原平台() {
     for success in [true, false] {
         let (fixture, service, server) = cross_fixture(&[("spare", SourceRole::Normal)]).await;
@@ -1331,8 +1525,10 @@ async fn 提前换源验音后自动降档要等在途高档且预算到期保�
         let options = Options {
             selection: SourceSelection::Quality,
             normal_limit: Duration::from_millis(950),
+            ttl: 60,
             ..attempt_options(&fixture.state, 2)
         };
+        service.sync_configuration().await.unwrap();
         let selected = service
             .resolve(track("wy", "a"), Quality::Flac, options, events.clone())
             .await
@@ -1346,6 +1542,34 @@ async fn 提前换源验音后自动降档要等在途高档且预算到期保�
             }
         );
         assert_eq!(fixture.mock.calls().len(), 2);
+        let cached = fixture
+            .state
+            .db
+            .playback_url(
+                service.fingerprint(),
+                selected.track.host_id(),
+                Quality::Flac,
+                now_ms(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.resolved_quality, selected.quality);
+        let discarded = if home_succeeds { "tr-tx-b" } else { "tr-wy-a" };
+        assert!(
+            fixture
+                .state
+                .db
+                .playback_url(
+                    service.fingerprint(),
+                    discarded.into(),
+                    Quality::Flac,
+                    now_ms()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(
             events
                 .snapshot()

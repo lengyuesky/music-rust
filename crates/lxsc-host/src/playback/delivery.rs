@@ -68,6 +68,26 @@ impl Playback {
             .await;
         }
     }
+
+    pub(crate) async fn finish_redirect(&self, ticket: AudioTicket, built: bool) {
+        self.finish_delivery(
+            ticket.log,
+            &ticket.selected,
+            if built { "success" } else { "failed" },
+            if built {
+                StatusCode::FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "redirect",
+            (!built).then_some("invalid_response"),
+            ticket.request_started.elapsed(),
+        )
+        .await;
+        if built && let Some(redirect) = ticket.redirect {
+            redirect.delivered(&ticket.selected, ticket.request_started);
+        }
+    }
     // 保留交付结果、HTTP 状态和诊断阶段的独立类型，统一更新日志及最终事件。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn finish_delivery(

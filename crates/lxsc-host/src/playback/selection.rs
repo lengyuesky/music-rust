@@ -362,6 +362,7 @@ impl Playback {
                 }
             };
             if let Ok(selected) = result {
+                self.cache_selected(&selected, quality, &options).await;
                 return Ok(selected);
             }
             self.0.caches.lock().unwrap().substitutes.remove(&key);
@@ -405,7 +406,11 @@ impl Playback {
             }
         };
         let mut failure = match result {
-            Ok(selected) => return Ok(selected),
+            Ok(selected) => {
+                // 先裁定胜者再写共享直链，败方、单客户端备用链均不能覆盖它。
+                self.cache_selected(&selected, quality, &options).await;
+                return Ok(selected);
+            }
             Err(failure) => failure,
         };
         // 本机无法验证音频时换哪个音源都一样，不再消耗兜底额度。
@@ -424,6 +429,7 @@ impl Playback {
             .await
         {
             Ok(selected) => {
+                self.cache_selected(&selected, quality, &options).await;
                 let kind = if failure.inconclusive {
                     Substitute::CacheOnly
                 } else {
