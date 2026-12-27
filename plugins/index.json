@@ -130,6 +130,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/v0.1.1/subsonic-0.1.1.tar.gz",
           "sha256": "5e68d55891b0ec951efbd86759bae566b7270a7e2e9b6b1d12235d7e7412aa1a",
           "size": 5331725
+        },
+        {
+          "version": "0.1.2",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugin-subsonic-v0.1.2/subsonic-0.1.2.tar.gz",
+          "sha256": "dedfcbeadb0679879ad0a5f0e042452a158da790b1ff0b4d8851ec7d194952b7",
+          "size": 4918870
         }
       ]
     },
