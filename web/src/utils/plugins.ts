@@ -1,4 +1,4 @@
-import type { DispatchPlan, DispatchPlanItem, DispatchScope, IndexPlugin, IndexVersion, Plugin, PluginKind, Quality, SourceDispatchSlot, SourceInstance, SourcePlugin, SourceRole } from '../types'
+import type { DispatchPlan, DispatchPlanItem, DispatchScope, IndexPlugin, IndexVersion, Plugin, PluginKind, Quality, Schedule, SourceDispatchSlot, SourceInstance, SourcePlugin, SourceRole, SourceStatistics } from '../types'
 import { platformName, qualityOptions, size } from './format'
 
 export type PluginCategory = 'sources' | 'clients'
@@ -42,6 +42,23 @@ export function sourceInstanceMetadata(instance: Pick<SourceInstance, 'name' | '
 }
 export function sourceInstanceSummary(instances: readonly Pick<SourceInstance, 'state'>[]): string {
   return instances.length ? `${instances.length} 个实例 · ${instances.filter(instance => instance.state === 'ready').length} 就绪` : '尚未配置实例'
+}
+type SourceCallGroup = Pick<SourceStatistics['groups'][number], 'platform' | 'action' | 'success' | 'failed' | 'cancelled'>
+export function sourceMusicUrlRate(groups: readonly SourceCallGroup[] | undefined): string {
+  if (!groups) return '—'
+  let success = 0
+  let failed = 0
+  let cancelled = 0
+  for (const group of groups) {
+    if (group.action !== 'musicUrl') continue
+    success += group.success
+    failed += group.failed
+    cancelled += group.cancelled
+  }
+  const completed = success + failed
+  if (!completed) return cancelled ? `全部取消（${cancelled} 次）` : '暂无取链'
+  const rate = `${(success / completed * 100).toFixed(1)}% · ${success}/${completed}`
+  return cancelled ? `${rate} · 取消 ${cancelled} 次` : rate
 }
 export interface SourceCapabilityGroup { key: string; platforms: string[]; qualities: Quality[]; actions: string[] }
 export function sourceCapabilityGroups(capabilities: readonly SourceInstance['capabilities'][number][]): SourceCapabilityGroup[] {
@@ -103,6 +120,18 @@ export function dispatchExcludedReason(plugin: DispatchPluginState, instance: Di
   if (instance.state !== 'ready') return '实例未就绪'
   if (!dispatchSlot(instance, dispatchScope(platform)).enabled) return '已设为不参与'
   return dispatchSupports(instance, platform) ? null : '不支持此平台'
+}
+type SourceSchedule = Pick<Schedule, 'platform' | 'action' | 'retryUntil' | 'coolingUntil'>
+export function sourceMusicUrlNotices(plugin: DispatchPluginState, instance: DispatchInstance, schedules: readonly SourceSchedule[], now: number) {
+  const notices: { platform: string; status: string; until: number }[] = []
+  for (const { platform, action, retryUntil, coolingUntil } of schedules) {
+    if (action !== 'musicUrl' || dispatchExcludedReason(plugin, instance, platform)) continue
+    if (dispatchSlot(instance, dispatchScope(platform)).role !== 'normal') continue
+    // 硬暂停期间优先显示暂停，期满后再显示仍有效的软冷却。
+    if (retryUntil > now) notices.push({ platform, status: '暂停', until: retryUntil })
+    else if (coolingUntil > now) notices.push({ platform, status: '冷却', until: coolingUntil })
+  }
+  return notices
 }
 const knownPlatforms = ['wy', 'tx', 'kw', 'kg', 'mg']
 export function dispatchPlatforms(plugins: readonly DispatchPlugin[]): string[] {

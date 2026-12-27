@@ -1040,11 +1040,11 @@ async fn amcfy_直链被拒后从头重试换链且仅本会话续播沿用备�
                 .position(|upstream| location == upstream.url.as_str())
                 .context("跳转目标超出本地测试音源")
         };
-        let follow = async |index: usize| {
+        let follow = async |index: usize, range: &str| {
             client
                 .get(&upstreams[index].url)
                 .header("x-test-player", "Amcfy")
-                .header(header::RANGE, "bytes=0-")
+                .header(header::RANGE, range)
                 .send()
                 .await
                 .map_err(reqwest::Error::without_url)
@@ -1053,17 +1053,27 @@ async fn amcfy_直链被拒后从头重试换链且仅本会话续播沿用备�
         // 按首次实际跳转选择拒绝客户端的音源，宿主探测始终能读到音频。
         let first = redirect("phone", "bytes=0-").await?;
         upstreams[first].state.reject_player.store(true, Ordering::Relaxed);
-        ensure!(follow(first).await?.status() == StatusCode::FORBIDDEN, "首链未拒绝客户端");
+        ensure!(follow(first, "bytes=0-").await?.status() == StatusCode::FORBIDDEN, "首链未拒绝客户端");
         sleep(Duration::from_millis(500)).await;
         let retry = redirect("phone", "bytes=0-").await?;
         ensure!(retry != first, "从头重试仍返回刚被拒绝的直链");
-        let audio = follow(retry).await?;
+        let audio = follow(retry, "bytes=0-").await?;
         ensure!(
             audio.status() == StatusCode::PARTIAL_CONTENT
                 && audio.bytes().await?.as_ref() == upstreams[retry].state.bytes.as_slice(),
             "客户端未从备用链取得完整音频"
         );
-        ensure!(redirect("phone", "bytes=100-").await? == retry, "续播未沿用备用链");
+        let range = "bytes=4096-";
+        let resumed = redirect("phone", range).await?;
+        ensure!(resumed == retry, "续播未沿用备用链");
+        let part = follow(resumed, range).await?;
+        let bytes = &upstreams[retry].state.bytes;
+        ensure!(
+            part.status() == StatusCode::PARTIAL_CONTENT
+                && part.headers()[header::CONTENT_RANGE] == format!("bytes 4096-{}/{}", bytes.len() - 1, bytes.len())
+                && part.bytes().await?.as_ref() == &bytes[4096..],
+            "备用链续播未返回指定偏移的音频字节"
+        );
         ensure!(redirect("tablet", "bytes=0-").await? == first, "换链影响了另一会话");
         let stages: i64 = db.main_read(|connection| {
             Ok(connection.query_row(
@@ -1164,15 +1174,57 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
         let cover_id = uploaded["coverId"].as_str().context("上传封面 ID 缺失")?;
         web(&client, &base, &cookie, Method::PATCH, &format!("/library/playlists/{playlist_id}"), Some(json!({"coverId":cover_id}))).await?;
         for mount in ["", "/subsonic"] {
+            let post_cover = |id: &str, user: &str, password: &str| {
+                client.post(format!("{base}{mount}/rest/getCoverArt.view")).form(&[
+                    ("u", user),
+                    ("p", password),
+                    ("v", "1.16.1"),
+                    ("c", "Amcfy"),
+                    ("f", "json"),
+                    ("id", id),
+                    ("size", "32"),
+                ])
+            };
             for id in [playlist_id, cover_id] {
                 let first = request(&client, &base, Method::GET, mount, "getCoverArt", &[("id", id),("size", "32")]).send().await?;
                 ensure!(first.status() == StatusCode::OK && first.headers()[header::CONTENT_TYPE] == "image/png" && first.headers()["x-content-type-options"] == "nosniff", "上传图片没有经过真实宿主封面交付");
                 ensure!(!first.headers().keys().any(|name| name.as_str().starts_with("x-lxsc-")), "封面交付票据泄露到客户端");
                 let etag = first.headers()[header::ETAG].clone();
+                let modified = first.headers()[header::LAST_MODIFIED].clone();
                 let length = first.headers()[header::CONTENT_LENGTH].clone();
                 let bytes = first.bytes().await?;
                 let image = image::load_from_memory(&bytes)?;
                 ensure!(image.width() == 32 && image.height() > 0 && image.height() < 32 && length == bytes.len().to_string(), "真实上传图没有按尺寸缩放或长度不准确");
+                let post = post_cover(id, "admin", PASSWORD).send().await?;
+                ensure!(post.status() == StatusCode::OK, "封面表单 POST 返回 HTTP {}", post.status());
+                ensure!(
+                    post.headers()[header::CACHE_CONTROL] == "private, no-store",
+                    "封面表单 POST 的图片响应必须禁止缓存"
+                );
+                ensure!(
+                    post.headers()[header::CONTENT_TYPE] == "image/png" && post.bytes().await? == bytes,
+                    "封面表单 POST 与 GET 返回的 PNG 不一致"
+                );
+                let dated = post_cover(id, "admin", PASSWORD)
+                    .header(header::IF_MODIFIED_SINCE, modified)
+                    .send()
+                    .await?;
+                ensure!(
+                    dated.status() == StatusCode::OK && dated.bytes().await? == bytes,
+                    "封面 POST 应忽略 If-Modified-Since"
+                );
+                let matched = post_cover(id, "admin", PASSWORD)
+                    .header(header::IF_NONE_MATCH, format!("W/{}", etag.to_str()?))
+                    .send()
+                    .await?;
+                ensure!(
+                    matched.headers()[header::CACHE_CONTROL] == "private, no-store",
+                    "封面表单 POST 的条件失败响应必须禁止缓存"
+                );
+                ensure!(
+                    matched.status() == StatusCode::PRECONDITION_FAILED && matched.bytes().await?.is_empty(),
+                    "封面 POST 命中 If-None-Match 应返回空正文 412"
+                );
                 let head = request(&client, &base, Method::HEAD, mount, "getCoverArt", &[("id", id),("size", "32")]).send().await?;
                 ensure!(head.status() == StatusCode::OK && head.headers()[header::CONTENT_LENGTH] == length && head.headers()[header::ETAG] == etag && head.bytes().await?.is_empty(), "上传封面 HEAD 与 GET 不一致");
                 let unchanged = request(&client, &base, Method::GET, mount, "getCoverArt", &[("id", id),("size", "32")]).header(header::IF_NONE_MATCH, format!("W/{}", etag.to_str()?)).send().await?;
@@ -1180,6 +1232,10 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
             }
             failure(listener_request(&client, &base, mount, "getCoverArt", &[("id", playlist_id)]), StatusCode::OK, 50).await?;
             failure(listener_request(&client, &base, mount, "getCoverArt", &[("id", cover_id)]), StatusCode::OK, 70).await?;
+            for (id, code) in [(playlist_id, 50), (cover_id, 70)] {
+                let private = post_cover(id, "listener", LISTENER_PASSWORD).header(header::IF_NONE_MATCH, "*");
+                failure(private, StatusCode::OK, code).await?;
+            }
         }
         web(&client, &base, &cookie, Method::PATCH, &format!("/library/playlists/{playlist_id}"), Some(json!({"public":true}))).await?;
         let public = listener_request(&client, &base, "/subsonic", "getCoverArt", &[("id", playlist_id),("size", "32")]).send().await?;

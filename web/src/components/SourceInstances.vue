@@ -9,7 +9,7 @@ import { notify, useDrawerWidth, useTask } from '../state/tasks'
 import { fieldDraft, serializeFields, validateFields } from '../utils/fields'
 import { fileBase64, shouldCheckPayloadUpdate, validatePayload } from '../utils/files'
 import { dateTime, label, platformName, qualityOptions, size, statusType } from '../utils/format'
-import { instanceSupportsPlatform, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, trackPlatformFromId } from '../utils/plugins'
+import { instanceSupportsPlatform, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceMusicUrlNotices, sourceMusicUrlRate, trackPlatformFromId } from '../utils/plugins'
 import ErrorNotice from './ErrorNotice.vue'
 import DynamicFields from './DynamicFields.vue'
 
@@ -17,8 +17,8 @@ const props = defineProps<{ plugin: Plugin }>()
 const { run, busy, error } = useTask()
 // 每个弹窗 / 抽屉单独持有任务，弹窗失败不会污染实例卡片的错误条。
 const { run: runEdit, busy: editBusy, error: editError } = useTask()
-const { run: runTest, busy: testBusy, error: testError } = useTask()
-const { run: runStatistics, busy: statisticsBusy, error: statisticsError } = useTask()
+const { run: runTest, busy: testBusy, error: testError, retrySeconds: testRetrySeconds } = useTask()
+const { run: runStatistics, busy: statisticsBusy, error: statisticsError, retrySeconds: statisticsRetrySeconds } = useTask()
 const { run: runDelete, busy: deleteBusy, error: deleteError } = useTask()
 const drawerWidth = useDrawerWidth(920)
 const sourcePlugin = ref<SourcePlugin | null>(null)
@@ -40,6 +40,19 @@ const visibleInstanceRows = computed(() => {
 })
 const statistics = ref(new Map<string, SourceStatistics>())
 const schedules = ref(new Map<string, Schedule[]>())
+const scheduleClock = ref(Date.now())
+const scheduleNotices = computed(() => new Map(instances.value.map(instance => {
+  const rows = schedules.value.get(instance.id) ?? []
+  return [instance.id, sourceMusicUrlNotices(props.plugin, instance, rows, scheduleClock.value)] as const
+})))
+// 只在最近一项到期时更新提示，切换实例或卸载组件时清理定时器。
+watch(scheduleNotices, (notices, _, onCleanup) => {
+  const next = Math.min(...Array.from(notices.values()).flat().map(item => item.until))
+  if (!Number.isFinite(next)) return
+  const timer = setTimeout(() => { scheduleClock.value = Date.now() }, Math.max(0, next - Date.now()))
+  onCleanup(() => clearTimeout(timer))
+})
+const scheduleDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
 const detailErrors = ref(new Map<string, string>())
 const editingPlugin = ref<SourcePlugin | null>(null)
 const editing = ref<SourceInstance | null>(null)
@@ -79,8 +92,16 @@ async function fetchMetadata(instance: SourceInstance, window = 1): Promise<{ su
   return { summary, schedule: detail.schedule }
 }
 async function metadata(instance: SourceInstance): Promise<void> {
-  try { const detail = await fetchMetadata(instance); statistics.value.set(instance.id, detail.summary); schedules.value.set(instance.id, detail.schedule); detailErrors.value.delete(instance.id) }
-  catch (cause) { detailErrors.value.set(instance.id, asApiError(cause).message) }
+  try {
+    const detail = await fetchMetadata(instance)
+    statistics.value.set(instance.id, detail.summary)
+    schedules.value.set(instance.id, detail.schedule)
+    detailErrors.value.delete(instance.id)
+  } catch (cause) {
+    statistics.value.delete(instance.id)
+    schedules.value.delete(instance.id)
+    detailErrors.value.set(instance.id, '统计和调度刷新失败，数据已失效。' + asApiError(cause).message)
+  }
 }
 function applyInstance(instance: SourceInstance): void {
   if (!sourcePlugin.value) return
@@ -160,22 +181,32 @@ async function searchTest(): Promise<void> {
   const response = await api<{ items: Track[]; failed: string[] }>('/catalog/search/tracks', { method: 'POST', body: { query: testQuery.value, page: 1, limit: 10, stream: false } }); testTracks.value = response.items
 }
 async function test(): Promise<void> {
-  if (!testing.value || !testId.value.trim()) throw new Error('请输入或选择已浏览的曲目 ID')
-  const at = Date.now(); testResult.value = null
-  try { testResult.value = await api<{ track: Track; media: Media }>(`/sources/instances/${encodeURIComponent(testing.value.id)}/test`, { method: 'POST', body: { trackId: testId.value.trim(), quality: testQuality.value } }) }
-  finally { testElapsed.value = Date.now() - at }
+  const instance = testing.value
+  testElapsed.value = 0
+  testResult.value = null
+  if (!instance || !testId.value.trim()) throw new Error('请输入或选择已浏览的曲目 ID')
+  const at = Date.now()
+  try {
+    testResult.value = await api<{ track: Track; media: Media }>(`/sources/instances/${encodeURIComponent(instance.id)}/test`, {
+      method: 'POST', body: { trackId: testId.value.trim(), quality: testQuality.value },
+    })
+  } finally {
+    testElapsed.value = Date.now() - at
+    await metadata(instance)
+  }
 }
 function openStatistics(instance: SourceInstance): void { statisticsError.value = null; statisticsInstance.value = instance; hours.value = 1; currentStats.value = null; currentSchedules.value = []; void runStatistics(loadStatistics) }
 function closeStatistics(): void { if (statisticsBusy.value) return; statisticsInstance.value = null; currentStats.value = null; currentSchedules.value = []; statisticsError.value = null }
-async function loadStatistics(): Promise<void> {
+async function loadStatistics(windowHours = hours.value): Promise<void> {
   const instance = statisticsInstance.value; if (!instance) return
-  const detail = await fetchMetadata(instance, hours.value)
+  const detail = await fetchMetadata(instance, windowHours)
+  // 读取成功后一起切换窗口和数据，失败时保留原窗口。
+  hours.value = windowHours
   currentStats.value = detail.summary; currentSchedules.value = detail.schedule
+  schedules.value.set(instance.id, detail.schedule)
   // 抽屉的 24 小时窗口不覆盖实例表的「近 1 小时」成功率。
-  if (hours.value === 1) { statistics.value.set(instance.id, detail.summary); schedules.value.set(instance.id, detail.schedule) }
+  if (windowHours === 1) { statistics.value.set(instance.id, detail.summary); detailErrors.value.delete(instance.id) }
 }
-function successRate(id: string): string { const summary = statistics.value.get(id)?.summary; return summary && summary.calls ? `${(summary.success / summary.calls * 100).toFixed(1)}% · ${summary.success}/${summary.calls}` : '暂无调用' }
-function cooling(id: string): number { return Math.max(0, ...(schedules.value.get(id) || []).map(schedule => Math.max(schedule.coolingUntil, schedule.retryUntil))) }
 function refresh(): Promise<void | undefined> { return run(load) }
 defineExpose({ refresh })
 onMounted(() => { void refresh() })
@@ -221,9 +252,9 @@ watch(() => `${props.plugin.id}:${props.plugin.state}:${props.plugin.version}`, 
 
           <div class="source-instance-facts">
             <div>
-              <small class="source-instance-fact-label">近 1 小时取链</small>
-              <strong>{{ successRate(instance.id) }}</strong>
-              <small v-if="cooling(instance.id) > Date.now()" class="danger-text">冷却至 {{ dateTime(cooling(instance.id)) }}</small>
+              <small class="source-instance-fact-label">近 1 小时取链成功率（不含取消）</small>
+              <strong>{{ sourceMusicUrlRate(statistics.get(instance.id)?.groups) }}</strong>
+              <small v-for="notice in scheduleNotices.get(instance.id) ?? []" :key="notice.platform" class="danger-text">{{ platformName(notice.platform) }}{{ notice.status }}至 {{ scheduleDate.format(notice.until) }}</small>
               <small v-if="detailErrors.get(instance.id)" class="danger-text">{{ detailErrors.get(instance.id) }}</small>
             </div>
             <div>
@@ -238,7 +269,7 @@ watch(() => `${props.plugin.id}:${props.plugin.state}:${props.plugin.version}`, 
 
           <div class="source-instance-actions" :aria-label="`${instance.name} 操作`">
             <n-button size="small" :disabled="editBusy || busy || deleteBusy" @click="edit(instance)">编辑</n-button>
-            <n-button size="small" :disabled="testBusy" @click="openTest(instance)">测试取链</n-button>
+            <n-button size="small" :disabled="testBusy || busy" @click="openTest(instance)">测试取链</n-button>
             <n-button size="small" :disabled="!instance.url || busy || editBusy" @click="run(() => update(instance))">检查更新</n-button>
             <n-button size="small" :disabled="statisticsBusy" @click="openStatistics(instance)">统计</n-button>
             <n-button size="small" :disabled="busy" @click="run(() => reset(instance), '调度状态已重置')">重置调度</n-button>
@@ -280,18 +311,19 @@ watch(() => `${props.plugin.id}:${props.plugin.state}:${props.plugin.version}`, 
   </n-modal>
 
   <n-modal :show="testing !== null" preset="card" :title="`测试取链 · ${testing?.name || ''}`" class="form-modal wide-modal" :closable="!testBusy" :mask-closable="!testBusy" :close-on-esc="!testBusy" @update:show="value => { if (!value) closeTest() }">
-    <error-notice :error="testError" />
-    <small v-if="testError" class="muted">可点击该实例的「统计」查看最近调用的错误类别与耗时。</small>
-    <n-form label-placement="top" :disabled="testBusy" @submit.prevent="runTest(test)">
-      <div class="inline-row section-toolbar"><n-input v-model:value="testQuery" placeholder="搜索测试曲目以取得可用 ID" /><n-button :loading="testBusy" @click="runTest(searchTest)">搜曲目</n-button></div>
+    <error-notice :error="testError" hide-reason />
+    <small class="muted">音源返回地址即计为取链成功。测试还会验证音频，验证结果会影响主力音源的调度。</small>
+    <p v-if="testing && detailErrors.has(testing.id)" class="danger-text">{{ detailErrors.get(testing.id) }}</p>
+    <n-form label-placement="top" :disabled="testBusy || testRetrySeconds > 0" @submit.prevent="runTest(test)">
+      <div class="inline-row section-toolbar"><n-input v-model:value="testQuery" placeholder="搜索测试曲目以取得可用 ID" /><n-button :loading="testBusy" :disabled="testRetrySeconds > 0" @click="runTest(searchTest)">搜曲目</n-button></div>
       <n-form-item v-if="testTracks.length" label="选择搜索结果"><n-select v-model:value="testId" :options="testTracks.map(track => ({ label: `[${platformName(track.platform)}] ${track.name} · ${track.artists.map(artist => artist.name).join(' / ')}`, value: track.id }))" /></n-form-item>
       <n-form-item label="曲目 ID（须已浏览 / 已落库）"><n-input v-model:value="testId" placeholder="tr-平台-曲目键" /></n-form-item>
       <n-alert v-if="testPlatformWarning" type="warning" class="section-toolbar">{{ testPlatformWarning }}</n-alert>
       <n-form-item label="请求音质"><n-select v-model:value="testQuality" :options="qualityOptions" /></n-form-item>
-      <n-button type="primary" attr-type="submit" :loading="testBusy">取链并进行真实媒体验证</n-button>
+      <n-button type="primary" attr-type="submit" :loading="testBusy" :disabled="testRetrySeconds > 0">取链并进行真实媒体验证</n-button>
     </n-form>
     <p v-if="testElapsed" class="muted section-toolbar">总耗时 {{ testElapsed }} 毫秒</p>
-    <n-alert v-if="testResult" type="success" class="section-toolbar">{{ testResult.track.name }} · 实际音质 {{ testResult.media.quality }} · {{ testResult.media.contentType }} · {{ testResult.media.length !== null ? size(testResult.media.length) : '长度未知' }} · {{ label(testResult.media.delivery) }}。测试不返回播放直链。</n-alert>
+    <n-alert v-if="testResult" type="success" class="section-toolbar">音频验证通过 · {{ testResult.track.name }} · 实际音质 {{ testResult.media.quality }} · {{ testResult.media.contentType }} · {{ testResult.media.length !== null ? size(testResult.media.length) : '长度未知' }}</n-alert>
   </n-modal>
 
   <n-modal :show="deleting !== null" preset="card" title="确认删除音源实例" class="form-modal" :closable="!deleteBusy" :mask-closable="!deleteBusy" :close-on-esc="!deleteBusy" @update:show="value => { if (!value) closeDelete() }">
@@ -302,13 +334,17 @@ watch(() => `${props.plugin.id}:${props.plugin.state}:${props.plugin.version}`, 
   <n-drawer :show="statisticsInstance !== null" :width="drawerWidth" :mask-closable="!statisticsBusy" :close-on-esc="!statisticsBusy" @update:show="value => { if (!value) closeStatistics() }">
     <n-drawer-content :title="`调用统计 · ${statisticsInstance?.name || ''}`" :closable="!statisticsBusy">
       <error-notice :error="statisticsError" />
-      <n-space align="center" class="section-toolbar"><n-select v-model:value="hours" :disabled="statisticsBusy" :options="[{ label: '近 1 小时', value: 1 }, { label: '近 24 小时', value: 24 }]" style="width: 180px" @update:value="() => runStatistics(loadStatistics)" /><n-button :loading="statisticsBusy" @click="runStatistics(loadStatistics)">刷新统计</n-button></n-space>
+      <n-space align="center" class="section-toolbar">
+        <n-select :value="hours" :disabled="statisticsBusy || statisticsRetrySeconds > 0" :options="[{ label: '近 1 小时', value: 1 }, { label: '近 24 小时', value: 24 }]" style="width: 180px" @update:value="value => runStatistics(() => loadStatistics(value))" />
+        <n-button :loading="statisticsBusy" :disabled="statisticsRetrySeconds > 0" @click="runStatistics(loadStatistics)">刷新统计</n-button>
+      </n-space>
       <template v-if="currentStats">
         <div class="metric-row"><div><small>调用 / 成功 / 失败</small><strong>{{ currentStats.summary.calls }} / {{ currentStats.summary.success }} / {{ currentStats.summary.failed }}</strong></div><div><small>平均 / 最大耗时</small><strong>{{ currentStats.summary.averageMs }} / {{ currentStats.summary.maxMs }} 毫秒</strong></div><div><small>取消 / 降档 / 尝试</small><strong>{{ currentStats.summary.cancelled }} / {{ currentStats.summary.downgrades }} / {{ currentStats.summary.attempts }}</strong></div><div><small>正在调用</small><strong>{{ currentStats.inFlight }}</strong></div></div>
-        <p class="muted">运行期开始 {{ dateTime(currentStats.since) }}；累计 {{ currentStats.total.calls }} 次调用，成功 {{ currentStats.total.success }} 次。统计不跨宿主重启保存。</p>
+        <p class="muted">本实例自 {{ dateTime(currentStats.since) }} 起累计调用 {{ currentStats.total.calls }} 次，成功 {{ currentStats.total.success }} 次。首次调用或查询统计时开始计数，宿主重启后清零。</p>
         <h3>平台 / 动作分组</h3>
         <div class="table-scroll"><n-table :bordered="false"><thead><tr><th>平台 / 动作</th><th>调用</th><th>成功 / 失败</th><th>平均耗时</th><th>错误类别</th></tr></thead><tbody><tr v-for="group in currentStats.groups" :key="`${group.platform}-${group.action}`"><td>{{ platformName(group.platform) }} / {{ label(group.action) }}</td><td>{{ group.calls }}</td><td>{{ group.success }} / {{ group.failed }}</td><td>{{ group.averageMs }} 毫秒</td><td>{{ Object.entries(group.errors).map(([key, count]) => `${key}: ${count}`).join('；') || '—' }}</td></tr><tr v-if="!currentStats.groups.length"><td colspan="5" class="muted">当前窗口暂无调用分组。</td></tr></tbody></n-table></div>
         <h3 class="section-toolbar">调度与冷却</h3>
+        <p class="muted">主力音源按平台和动作分别保留近 7 天内最多 32 个评分样本，宿主重启后可恢复。取链评分包含媒体验证。</p>
         <div class="table-scroll"><n-table :bordered="false"><thead><tr><th>平台 / 动作</th><th>评分</th><th>样本 / 连续失败</th><th>冷却 / 暂停</th><th>p50 / p95 / p99</th></tr></thead><tbody><tr v-for="schedule in currentSchedules" :key="`${schedule.platform}-${schedule.action}`"><td>{{ platformName(schedule.platform) }} / {{ label(schedule.action) }}</td><td>{{ schedule.score.toFixed(2) }}</td><td>{{ schedule.samples }} / {{ schedule.consecutiveFailures }}</td><td>{{ dateTime(schedule.coolingUntil) }} / {{ dateTime(schedule.retryUntil) }}</td><td>{{ schedule.p50Ms }} / {{ schedule.p95Ms }} / {{ schedule.p99Ms }} 毫秒</td></tr><tr v-if="!currentSchedules.length"><td colspan="5" class="muted">暂无调度记录；兜底音源只在主力拿不到时逐个尝试，不评分。</td></tr></tbody></n-table></div>
         <h3 class="section-toolbar">最近调用（最多 100 条）</h3>
         <div class="table-scroll"><n-table :bordered="false"><thead><tr><th>时间 / 曲目</th><th>平台 / 动作</th><th>音质</th><th>耗时 / 尝试</th><th>结果</th></tr></thead><tbody><tr v-for="(call, index) in currentStats.recent" :key="index"><td>{{ dateTime(call.at) }}<small>{{ call.song }} · {{ call.singer }}</small></td><td>{{ platformName(call.platform) }} / {{ label(call.action) }}</td><td>{{ call.requestedQuality || '—' }} → {{ call.quality || '—' }}</td><td>{{ call.durationMs }} 毫秒 / {{ call.attempts }}</td><td>{{ label(call.outcome) }}<small v-if="call.errorCategory" class="danger-text">{{ call.errorCategory }}</small></td></tr><tr v-if="!currentStats.recent.length"><td colspan="5" class="muted">当前窗口暂无调用明细。</td></tr></tbody></n-table></div>

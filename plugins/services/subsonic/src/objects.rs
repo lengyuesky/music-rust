@@ -154,9 +154,11 @@ impl RequestContext {
         let artist_id = artist_id(artist);
         let album = track_album(track);
         let album_id = album_override.map_or_else(|| self.ids.album(&album), str::to_owned);
+        // 平台特殊档无法推断编码，列表和详情只按声明的最高标准档估算。
         let quality = track
             .qualities
             .iter()
+            .filter(|quality| quality.rank() <= Quality::Flac24bit.rank())
             .max_by_key(|quality| quality.rank())
             .copied()
             .unwrap_or(Quality::K320);

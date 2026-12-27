@@ -5,7 +5,7 @@ import { fieldDraft, isSecretSet, serializeFields, validateFields } from '../src
 import { shouldCheckPayloadUpdate } from '../src/utils/files'
 import { addListeningInterval, beijingDay } from '../src/utils/progress'
 import { pluginMirrorUrlError, settingDefaults, settingGroups } from '../src/settings'
-import { compatibleVersions, dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchTitle, dispatchExcludedReason, dispatchHighestQualities, dispatchOthers, dispatchPatchBody, dispatchPlatforms, dispatchRemaining, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, pluginUpdateVersion, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, trackPlatformFromId } from '../src/utils/plugins'
+import { compatibleVersions, dispatchActions, dispatchAvailableCount, dispatchBatches, dispatchBatchTitle, dispatchExcludedReason, dispatchHighestQualities, dispatchOthers, dispatchPatchBody, dispatchPlatforms, dispatchRemaining, dispatchScope, dispatchScopeText, dispatchSlot, dispatchStatus, dispatchVisible, installablePlugins, instanceSupportsPlatform, isPluginTransitioning, matchesCategory, matchingIndexPlugin, pluginCategory, pluginDetailPath, pluginHubPath, pluginStatus, pluginSummary, pluginTypeLabel, pluginUpdateVersion, sourceCapabilityGroups, sourceInstanceMetadata, sourceInstanceNameDraft, sourceInstanceSummary, sourceMusicUrlNotices, sourceMusicUrlRate, trackPlatformFromId } from '../src/utils/plugins'
 import { eventLabel, label, platformName, playbackResult, playlistOptionLabel, showEventElapsed } from '../src/utils/format'
 import type { DispatchPlan, DispatchPlanItem, FieldSpec, FieldValue, IndexPlugin, Playlist, PluginKind, SourceInstance, SourceManifest } from '../src/types'
 
@@ -170,6 +170,23 @@ describe('测试取链的平台识别与实例支持校验', () => {
     for (const platform of [null, undefined, '']) expect(instanceSupportsPlatform(instance, platform)).toBe(false)
   })
 })
+describe('实例取链成功率', () => {
+  it('跨平台合并成功和失败次数，单列取消，排除歌词和封面调用', () => {
+    expect(sourceMusicUrlRate([
+      { platform: 'wy', action: 'musicUrl', success: 3, failed: 1, cancelled: 2 },
+      { platform: 'tx', action: 'musicUrl', success: 1, failed: 1, cancelled: 3 },
+      { platform: 'wy', action: 'lyric', success: 8, failed: 0, cancelled: 0 },
+      { platform: 'tx', action: 'pic', success: 0, failed: 7, cancelled: 1 },
+    ])).toBe('66.7% · 4/6 · 取消 5 次')
+  })
+  it('区分未读取、无取链、全部取消和全部失败', () => {
+    expect(sourceMusicUrlRate(undefined)).toBe('—')
+    expect(sourceMusicUrlRate([])).toBe('暂无取链')
+    expect(sourceMusicUrlRate([{ platform: 'wy', action: 'pic', success: 1, failed: 0, cancelled: 1 }])).toBe('暂无取链')
+    expect(sourceMusicUrlRate([{ platform: 'wy', action: 'musicUrl', success: 0, failed: 0, cancelled: 2 }])).toBe('全部取消（2 次）')
+    expect(sourceMusicUrlRate([{ platform: 'wy', action: 'musicUrl', success: 0, failed: 2, cancelled: 0 }])).toBe('0.0% · 0/2')
+  })
+})
 describe('插件轻量摘要与中文能力', () => {
   it('音源实例摘要只聚合数量与就绪数量，空实例有清晰提示', () => {
     expect(sourceInstanceSummary([])).toBe('尚未配置实例')
@@ -256,6 +273,27 @@ describe('音源播放调度', () => {
     expect(dispatchSlot(source('a'), 'default')).toEqual({ enabled: true, role: 'normal' })
     const split = source('b', { dispatch: { default: { enabled: true, role: 'fallback' }, tx: { enabled: false, role: 'normal' } } })
     expect(dispatchSlot(split, 'default')).toEqual({ enabled: true, role: 'fallback' }); expect(dispatchSlot(split, 'tx')).toEqual({ enabled: false, role: 'normal' })
+  })
+  it('实例按平台显示取链暂停和冷却，到期切换或移除，忽略其他动作', () => {
+    const instance = source('a', { capabilities: ['wy', 'tx'].map(platform => ({ platform, actions: ['musicUrl'], qualities: ['320k'] })) })
+    const rows = [
+      { platform: 'wy', action: 'musicUrl', retryUntil: 2000, coolingUntil: 4000 },
+      { platform: 'tx', action: 'musicUrl', retryUntil: 0, coolingUntil: 1500 },
+      { platform: 'wy', action: 'lyric', retryUntil: 6000, coolingUntil: 0 },
+      { platform: 'tx', action: 'pic', retryUntil: 0, coolingUntil: 6000 },
+    ]
+    const notices = (now: number) => sourceMusicUrlNotices(plugin([instance]), instance, rows, now)
+    expect(notices(1000)).toEqual([{ platform: 'wy', status: '暂停', until: 2000 }, { platform: 'tx', status: '冷却', until: 1500 }])
+    expect(notices(2000)).toEqual([{ platform: 'wy', status: '冷却', until: 4000 }])
+    expect(notices(4000)).toEqual([])
+  })
+  it('已改为兜底或停用的分区不显示旧取链暂停', () => {
+    const instance = source('a', {
+      capabilities: ['wy', 'tx'].map(platform => ({ platform, actions: ['musicUrl'], qualities: ['320k'] })),
+      dispatch: { default: { enabled: true, role: 'fallback' }, tx: { enabled: false, role: 'normal' } },
+    })
+    const rows = ['wy', 'tx'].map(platform => ({ platform, action: 'musicUrl', retryUntil: 2000, coolingUntil: 0 }))
+    expect(sourceMusicUrlNotices(plugin([instance]), instance, rows, 1000)).toEqual([])
   })
   it('按宿主给出的启动时刻分批，只归并相邻项，不改变先后', () => {
     const batches = dispatchBatches([item('b'), item('a'), item('c', { startMs: 400 }), item('e', { startMs: null }), item('d', { startMs: null })])

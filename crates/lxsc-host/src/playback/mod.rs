@@ -663,7 +663,18 @@ impl Playback {
         {
             return Err(PlaybackError::range());
         }
-        let mut redirect = self.redirect_session(request, &context, &track, quality, &options);
+        let from_start = context.method == Method::GET
+            && if_range.is_none()
+            && (!context.headers.contains_key(header::RANGE)
+                || matches!(
+                    range,
+                    Some(ByteRange::From {
+                        start: 0,
+                        end: None
+                    })
+                ));
+        let mut redirect =
+            self.redirect_session(request, &context, &track, quality, &options, from_start);
         let mut selected = if let Some(session) = &redirect
             && let Some(resumed) = self
                 .resume_redirect(session, &track, &options, &events)
@@ -685,15 +696,6 @@ impl Playback {
             && request.purpose == PlaybackPurpose::Stream
             && context.method == Method::GET
         {
-            let from_start = if_range.is_none()
-                && (!context.headers.contains_key(header::RANGE)
-                    || matches!(
-                        range,
-                        Some(ByteRange::From {
-                            start: 0,
-                            end: None
-                        })
-                    ));
             events.extend(vec![crate::db::PlaybackEvent {
                 at: now_ms(),
                 stage: if from_start {
@@ -711,10 +713,12 @@ impl Playback {
                     .retry_redirect(session, selected, &options, &events, request_started)
                     .await;
             } else if !range.is_some_and(|range| match range {
-                ByteRange::From { start, .. } => start > 0,
+                ByteRange::From { start, .. } => {
+                    start > 0 && selected.media.length.is_none_or(|len| start < len)
+                }
                 ByteRange::Suffix(count) => selected.media.length.is_some_and(|len| count < len),
             }) {
-                // 首段小范围探测不计为起播或续播。
+                // 首段探测与已知越界的分段都不能作为续读依据。
                 redirect = None;
             }
         } else {

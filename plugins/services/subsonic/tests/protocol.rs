@@ -272,6 +272,47 @@ async fn json与jsonp外壳字段类型稳定且回调名不能注入脚本() {
 }
 
 #[tokio::test]
+async fn 搜索与曲目详情仅按声明的标准音质估算格式和大小() {
+    use lxsc_proto::Quality::{Atmos, AtmosPlus, Dolby, Flac, Flac24bit, K128, K320, Master};
+
+    let fixture = Fixture::new().await;
+    fixture.data.lock().unwrap().tracks[0].duration_ms = 34_000;
+    for (qualities, bit_rate, suffix, mime) in [
+        (
+            vec![K128, K320, Atmos, Master],
+            320_u64,
+            "mp3",
+            "audio/mpeg",
+        ),
+        (vec![Dolby, K128], 128, "mp3", "audio/mpeg"),
+        (vec![K320, Flac], 1000, "flac", "audio/flac"),
+        (vec![K320, Flac, Master], 1000, "flac", "audio/flac"),
+        (vec![Flac24bit, Flac, AtmosPlus], 2304, "flac", "audio/flac"),
+        (vec![Atmos, Dolby], 320, "mp3", "audio/mpeg"),
+        (vec![], 320, "mp3", "audio/mpeg"),
+    ] {
+        fixture.data.lock().unwrap().tracks[0].qualities = qualities;
+        let search = fixture
+            .get("search3", &[("query", "歌曲"), ("songCount", "1")])
+            .await
+            .ok();
+        let detail = fixture.get("getSong", &[("id", "tr-wy-song-0")]).await.ok();
+        for song in [&search["searchResult3"]["song"][0], &detail["song"]] {
+            assert_eq!(song["bitRate"], bit_rate);
+            assert_eq!(song["suffix"], suffix);
+            assert_eq!(song["contentType"], mime);
+            assert_eq!(song["size"], bit_rate * 125 * 34);
+            assert!(
+                song["path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!(".{suffix}"))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn 普通用户只能查自己且管理员能查全部用户() {
     let fixture = Fixture::new().await;
     let user = fixture

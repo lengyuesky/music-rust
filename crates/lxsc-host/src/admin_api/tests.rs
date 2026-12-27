@@ -711,21 +711,30 @@ async fn 全站日志分页和筛选含事件涉及实例并清理不可信错�
     let f = Fixture::new().await;
     let id = add_log(&f.state, f.admin.id, "tr-wy-first", "failed", None).await;
     add_log(&f.state, f.admin.id, "tr-wy-second", "success", None).await;
+    let at = now_ms();
+    let events = [
+        ("source_paused", "paused"),
+        ("media_probe", "expired"),
+        ("url_cache_invalidated", "expired"),
+        ("prepare", "no_source"),
+        ("source_paused", "paused private-fixture-key"),
+        (
+            "music_url",
+            "https://audio.invalid/?key=private-fixture-key",
+        ),
+    ]
+    .into_iter()
+    .map(|(stage, error)| PlaybackEvent {
+        at,
+        stage: stage.into(),
+        instance_id: Some("src-attempt".into()),
+        error: Some(error.into()),
+        ..Default::default()
+    })
+    .collect();
     f.state
         .db
-        .append_playback_events(
-            id,
-            vec![PlaybackEvent {
-                at: now_ms(),
-                stage: "music_url".into(),
-                instance_id: Some("src-attempt".into()),
-                error: Some(
-                    "private-fixture-key https://audio.invalid/?key=private-fixture-key".into(),
-                ),
-                ..Default::default()
-            }],
-            now_ms(),
-        )
+        .append_playback_events(id, events, at)
         .await
         .unwrap();
     for query in [
@@ -757,9 +766,18 @@ async fn 全站日志分页和筛选含事件涉及实例并清理不可信错�
     let response = f
         .call(Method::GET, &format!("/api/admin/playback/logs/{id}"), None)
         .await;
-    assert_eq!(response.2["events"].as_array().unwrap().len(), 2);
-    assert_eq!(response.2["events"][1]["error"], "upstream_error");
+    let events = &response.2["events"];
+    assert_eq!(events.as_array().unwrap().len(), 7);
+    assert_eq!(events[1]["error"], "paused");
+    assert_eq!(events[2]["error"], "expired");
+    assert_eq!(events[3]["error"], "expired");
+    assert_eq!(events[4]["error"], "no_source");
+    assert_eq!(events[5]["error"], "upstream_error");
+    assert_eq!(events[6]["error"], "upstream_error");
     assert!(!response.2.to_string().contains("private-fixture-key"));
+    let snapshot = f.call(Method::GET, "/api/admin/diagnostics", None).await;
+    assert_eq!(&snapshot.2["recentPlaybackLogs"][0]["events"], events);
+    assert!(!snapshot.2.to_string().contains("private-fixture-key"));
 }
 
 async fn operator(f: &Fixture) {

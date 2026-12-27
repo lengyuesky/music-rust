@@ -37,7 +37,9 @@
 
 启用直链缓存后，宿主按用户、客户端、可选会话、曲目、音质及交付条件识别重复起播。一次流式 GET 返回 302 后，同一客户端在 250 毫秒至 20 秒内再次从头请求且仍选中同一地址时，宿主尝试同平台、同曲目、同实际音质的其他健康主力。每轮最多尝试 3 个实例，同时最多 2 路且受 sourceConcurrency 限制，并发重试共享 1.2 秒预算。找不到合适的备用直链时沿用原地址，5 秒内暂停再次尝试。
 
-从头请求指没有有效 If-Range，且没有 Range 或使用 `bytes=0-` 的 GET。HEAD、有限首段探测和续读均不会触发换链。对当前地址的非零分段会结束本轮重试计时。换链在 302 票据成功交付时生效，此后同一客户端的预检和续读优先使用该地址。备用地址仅在内存中保留，遵守直链有效期且最长 10 分钟，最多保存 512 条客户端记录。其他会话继续使用共享缓存。重复起播仅是判断依据，客户端连通性仍需在设备端确认。
+从头请求指没有有效 If-Range，且没有 Range 或使用 `bytes=0-` 的 GET。HEAD、有限首段探测和续读均不会触发换链。对当前地址的有效非零分段会结束本轮重试计时。已知文件长为 N 字节时，起点大于或等于 N 的分段保留重试机会。换链在 302 票据成功交付时生效，此后同一客户端的预检和续读优先使用该地址。备用地址仅在内存中保留，遵守直链有效期且最长 10 分钟，最多保存 512 条客户端记录。其他会话继续使用共享缓存。重复起播仅是判断依据，客户端连通性仍需在设备端确认。
+
+在 `force_redirect` 下，跨平台起播的共享提示过期后，同一会话在交付后 10 分钟内的预检和分段请求仍会优先查找已交付版本。只有缓存地址与上次交付一致且仍通过验证时才复用。重新从头起播可选回原平台。
 
 代理保留媒体头白名单：Content-Type、Content-Length、Content-Range、Accept-Ranges、ETag、Last-Modified；带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。download 使用 `attachment`，ASCII 备用文件名与 RFC 5987 UTF-8 `filename*`；文件扩展名来自真实解码格式，不相信源 URL 后缀。
 
@@ -104,6 +106,6 @@ sourceConcurrency 是主力实际在途的取链＋验证上限，本平台和�
 
 事件字段为 `id/at/stage/instanceId/platform/quality/status/cached/error/elapsedMs`。stage 包括 metadata、music_url_start、music_url、media_probe_start、media_probe、source_replaced、cross_search、cross_hedge、normal_timeout、fallback、url_cache_invalidated、proxy_response、proxy_first_frame、prepare、redirect、head、range、proxy_copy、ticket_expired 等。source_replaced 标记取链较慢的请求被替换，elapsedMs 为撤销时已等待的时长。error 仅机器类别，不含直链、签名参数、密钥或插件原始错误；music_url 阶段在插件给出协议白名单细分原因（`private_address`、`service_unavailable`、`quota_exhausted`）时记录该原因，否则记录错误码。取消或总预算超时仍保留已完成的选择阶段，最终交付/中断事件保留在最近百条内。
 
-直链流式 GET 以 `redirect_start` 和 `redirect_range` 区分从头请求和分段请求。`redirect_retry` 表示尝试换链，`redirect_alternative` 表示选中备用地址，`redirect_reuse` 表示沿用原地址，`redirect_resume` 表示复用已交付的备用地址。`redirect.elapsedMs` 从服务端进入播放准备计至构造跳转响应，旧版本的 0 为占位值。网页将成功的 302 标为“已返回跳转”。
+直链流式 GET 以 `redirect_start` 和 `redirect_range` 区分从头请求和分段请求。`redirect_retry` 表示尝试换链，`redirect_alternative` 表示选中备用地址，`redirect_reuse` 表示沿用原地址，其中 `error=budget_timeout` 表示换链已用完 1.2 秒预算。`redirect_resume` 表示复用已交付的备用地址，`substitute_cache` 表示复用缓存中的换源结果。`redirect.elapsedMs` 从服务端进入播放准备计至构造跳转响应，旧版本的 0 为占位值。网页将成功的 302 标为“已返回跳转”。
 
 代理请求的 `proxy_response.elapsedMs` 记录打开上游至收到响应头的耗时。`proxy_first_frame.elapsedMs` 从服务端进入播放准备开始计时，直到首次向 HTTP 层交付非空音频数据，包含准入、选源、验音与等待首帧的时间。每次代理交付最多记录一次。HEAD、302、空流和首帧前中断的请求没有该事件。`proxy_copy` 记录传输收尾。客户端跟随 302 后的等待和设备实际出声时间需在客户端测量。

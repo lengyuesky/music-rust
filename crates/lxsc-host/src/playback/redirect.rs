@@ -23,6 +23,7 @@ use super::{Options, Playback, PlaybackError, Selected, selection::cache_ttl, wo
 use crate::{
     db::{PlaybackUrl, now_ms},
     router::ClientRequest,
+    settings::StreamMode,
     sources::HealthTier,
 };
 
@@ -33,10 +34,28 @@ const MAX_SESSIONS: usize = 512;
 const MAX_AGE: Duration = Duration::from_secs(600);
 
 type DigestKey = [u8; 32];
-type Retry = Shared<BoxFuture<'static, Option<Selected>>>;
+type RetryResult = Result<Option<Selected>, &'static str>;
+
+struct Retry {
+    result: Shared<BoxFuture<'static, RetryResult>>,
+    trace: TraceEvents,
+}
+
+// 共享任务独立保留取链与验音事件。每个等待者在完成或取消时只复制一次当前进度。
+struct RetryTrace<'a> {
+    shared: &'a TraceEvents,
+    request: &'a TraceEvents,
+}
+
+impl Drop for RetryTrace<'_> {
+    fn drop(&mut self) {
+        self.request.extend(self.shared.snapshot());
+    }
+}
 
 struct Start {
     at: Instant,
+    track_id: String,
     instance: String,
     url: DigestKey,
     resumed: bool,
@@ -86,7 +105,7 @@ impl Redirect {
             if !history.pending.ptr_eq(&Arc::downgrade(&retry)) {
                 return;
             }
-            if retry.peek().is_some_and(Option::is_some) {
+            if matches!(retry.result.peek(), Some(Ok(Some(_)))) {
                 let ttl = cache_ttl(
                     self.ttl,
                     self.requested,
@@ -128,6 +147,7 @@ impl Redirect {
         history.pending = Weak::new();
         history.last = Some(Start {
             at: now,
+            track_id: selected.track.host_id(),
             instance: selected.candidate.id.clone(),
             url,
             resumed: false,
@@ -143,6 +163,7 @@ impl Playback {
         track: &Track,
         quality: Quality,
         options: &Options,
+        from_start: bool,
     ) -> Option<Redirect> {
         if options.ttl == 0
             || !options.can_redirect_get()
@@ -195,7 +216,7 @@ impl Playback {
         *last_used = now;
         Some(Redirect {
             history: history.clone(),
-            from_start: false,
+            from_start,
             requested: quality,
             ttl: options.ttl,
             retry: None,
@@ -209,10 +230,47 @@ impl Playback {
         options: &Options,
         events: &TraceEvents,
     ) -> Result<Option<Selected>, PlaybackError> {
-        let Some(cached) = session.history.lock().unwrap().alternate.clone() else {
+        let started = Instant::now();
+        // 强制跳转时跨平台首播的共享提示仅保留 5 秒。预检和分段可继续
+        // 查找本次已交付的曲目，但必须使用仍在有效期内的同一地址。
+        let (alternate, previous) = {
+            let history = session.history.lock().unwrap();
+            let previous = history
+                .last
+                .as_ref()
+                .filter(|last| {
+                    options.mode == StreamMode::ForceRedirect
+                        && !session.from_start
+                        && last.at.elapsed() < MAX_AGE
+                        && last.track_id != track.host_id()
+                })
+                .map(|last| (last.track_id.clone(), last.url));
+            (history.alternate.clone(), previous)
+        };
+        let (cached, stage) = if let Some(alternate) = alternate {
+            (alternate, "redirect_resume")
+        } else if let Some((track_id, digest)) = previous {
+            let Some(entry) = self
+                .0
+                .db
+                .playback_url(
+                    options.fingerprint.clone(),
+                    track_id,
+                    session.requested,
+                    now_ms(),
+                )
+                .await
+                .map_err(PlaybackError::database)?
+            else {
+                return Ok(None);
+            };
+            if DigestKey::from(Sha256::digest(&entry.url)) != digest {
+                return Ok(None);
+            }
+            (entry, "substitute_cache")
+        } else {
             return Ok(None);
         };
-        let started = Instant::now();
         let resolved;
         let actual = if cached.track_id == track.host_id() {
             track
@@ -222,7 +280,7 @@ impl Playback {
         } else {
             return Ok(None);
         };
-        if cached.expires_at > now_ms()
+        if (cached.expires_at == 0 || cached.expires_at > now_ms())
             && let Some(selected) = self
                 .verify_cached_url(
                     cached.clone(),
@@ -234,7 +292,7 @@ impl Playback {
                 .await?
         {
             events.event(
-                "redirect_resume",
+                stage,
                 Some(&selected.candidate),
                 Some(&actual.platform),
                 Some(selected.quality),
@@ -263,7 +321,6 @@ impl Playback {
         events: &TraceEvents,
         started: Instant,
     ) -> Selected {
-        session.from_start = true;
         // 同一批重试共用取链任务和截止时间。最后一个等待者离开时才取消。
         let retry = {
             let mut history = session.history.lock().unwrap();
@@ -281,7 +338,7 @@ impl Playback {
             if let Some(retry) = history.pending.upgrade() {
                 retry
             } else {
-                let retry = self.shared_alternative(&selected, options, events, &history);
+                let retry = self.shared_alternative(&selected, options, &history);
                 history.pending = Arc::downgrade(&retry);
                 retry
             }
@@ -293,16 +350,22 @@ impl Playback {
             instance_id: Some(selected.candidate.id.clone()),
             ..Default::default()
         }]);
-        let choice = retry.as_ref().clone().await;
+        let choice = {
+            let _trace = RetryTrace {
+                shared: &retry.trace,
+                request: events,
+            };
+            retry.result.clone().await
+        };
         session.retry = Some(retry);
-        let Some(other) = choice else {
+        let Ok(Some(other)) = choice else {
             events.event(
                 "redirect_reuse",
                 Some(&selected.candidate),
                 Some(&selected.track.platform),
                 Some(selected.quality),
                 selected.cached,
-                None,
+                choice.err(),
                 begin.elapsed(),
             );
             return selected;
@@ -323,13 +386,13 @@ impl Playback {
         &self,
         selected: &Selected,
         options: &Options,
-        events: &TraceEvents,
         history: &History,
     ) -> Arc<Retry> {
         let service = self.clone();
         let selected = selected.clone();
         let options = options.clone();
-        let events = events.clone();
+        let trace = TraceEvents::default();
+        let events = trace.clone();
         let avoided = history.avoided.clone();
         let offset = history.offset;
         let attempt = async move {
@@ -338,10 +401,12 @@ impl Playback {
                 service.alternative(&selected, &options, &events, &avoided, offset),
             )
             .await
-            .ok()
-            .flatten()
+            .map_err(|_| "budget_timeout")
         };
-        Arc::new(attempt.boxed().shared())
+        Arc::new(Retry {
+            result: attempt.boxed().shared(),
+            trace,
+        })
     }
 
     async fn alternative(

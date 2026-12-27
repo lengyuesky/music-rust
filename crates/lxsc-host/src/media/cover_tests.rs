@@ -308,6 +308,54 @@ async fn 私密歌单封面redirect对get_head均禁止共享缓存且不绕过�
             Err(CoverError::Forbidden)
         ));
     }
+
+    let web = serve_cover(&state, 1, &target, None, &Method::POST, &headers, None)
+        .await
+        .unwrap();
+    assert_eq!(web.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(web.headers()[h::ALLOW], "GET, HEAD");
+
+    let active = state.requests.register(
+        "cover-service",
+        Method::POST,
+        HeaderMap::new(),
+        "127.0.0.1".parse().unwrap(),
+        false,
+    );
+    let ticket = state
+        .covers
+        .prepare(
+            "cover-service",
+            CoverPrepareRequest {
+                user_id: 1,
+                target,
+                size: None,
+            },
+        )
+        .await
+        .unwrap();
+    let response = deliver_cover(
+        &state,
+        DeliveryRequest {
+            ticket,
+            client_request: active.context.clone(),
+            disposition: None,
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[h::CACHE_CONTROL], "private, no-store");
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(
+        response.headers()[h::LOCATION],
+        "http://1.1.1.1/private-cover"
+    );
+    assert!(
+        to_bytes(response.into_body(), 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

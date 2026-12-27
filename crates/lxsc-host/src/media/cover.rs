@@ -36,12 +36,20 @@ pub(crate) async fn deliver_cover(state: &AppState, request: DeliveryRequest) ->
                 .into_response();
         }
     };
-    match serve_cover(
+    let method = &request.client_request.method;
+    if !matches!(*method, Method::GET | Method::HEAD | Method::POST) {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(h::ALLOW, "GET, HEAD, POST")],
+        )
+            .into_response();
+    }
+    match cover_response(
         state,
         prepared.user_id,
         &prepared.target,
         prepared.size,
-        &request.client_request.method,
+        method,
         &request.client_request.headers,
         request.disposition,
     )
@@ -52,7 +60,7 @@ pub(crate) async fn deliver_cover(state: &AppState, request: DeliveryRequest) ->
     }
 }
 
-/// Web 与服务插件共用；调用方必须提供真实的已认证用户 ID，函数内部重新检查当前权限。
+/// 网页只接受 GET 和 HEAD，表单 POST 仅由已消费票据的服务插件入口接管。
 pub(crate) async fn serve_cover(
     state: &AppState,
     user_id: i64,
@@ -65,6 +73,19 @@ pub(crate) async fn serve_cover(
     if !matches!(*method, Method::GET | Method::HEAD) {
         return Ok((StatusCode::METHOD_NOT_ALLOWED, [(h::ALLOW, "GET, HEAD")]).into_response());
     }
+    cover_response(state, user_id, target, size, method, headers, disposition).await
+}
+
+/// 两个入口都重新检查当前权限，再处理缓存和交付。
+async fn cover_response(
+    state: &AppState,
+    user_id: i64,
+    target: &CoverTarget,
+    size: Option<u32>,
+    method: &Method,
+    headers: &HeaderMap,
+    disposition: Option<HeaderValue>,
+) -> Result<Response, CoverError> {
     let result = tokio::time::timeout(coverart::REQUEST_TIMEOUT, async {
         let source = coverart::resolve_target(state, user_id, target).await?;
         let mode = state.settings.snapshot().cover_mode;
@@ -77,10 +98,16 @@ pub(crate) async fn serve_cover(
             if let Ok(url) = reqwest::Url::parse(primary)
                 && state.outbound.validate_url(&url).await.is_ok()
             {
+                // 表单可能含客户端认证信息，明确要求后续请求改用 GET。
+                let (status, cache) = if *method == Method::POST {
+                    (StatusCode::SEE_OTHER, "private, no-store")
+                } else {
+                    (StatusCode::FOUND, "private, max-age=86400")
+                };
                 return Ok(Response::builder()
-                    .status(StatusCode::FOUND)
+                    .status(status)
                     .header(h::LOCATION, url.as_str())
-                    .header(h::CACHE_CONTROL, "private, max-age=86400")
+                    .header(h::CACHE_CONTROL, cache)
                     .header("referrer-policy", "no-referrer")
                     .body(Body::empty())
                     .expect("已校验的跳转地址有效"));
@@ -128,7 +155,7 @@ impl AsRef<[u8]> for DeliveryBytes {
     }
 }
 
-fn not_modified(image: &CoverImage, headers: &HeaderMap) -> bool {
+fn not_modified(image: &CoverImage, method: &Method, headers: &HeaderMap) -> bool {
     if image.origin == ImageOrigin::Placeholder {
         return false;
     }
@@ -144,6 +171,10 @@ fn not_modified(image: &CoverImage, headers: &HeaderMap) -> bool {
                 })
             })
         });
+    }
+    // If-Modified-Since 只适用于 GET 与 HEAD。
+    if *method == Method::POST {
+        return false;
     }
     let Some(modified) = image.last_modified else {
         return false;
@@ -169,20 +200,26 @@ fn image_response(
     request_headers: &HeaderMap,
     disposition: Option<HeaderValue>,
 ) -> Response {
-    let mut unchanged = not_modified(&image, request_headers);
-    let permit = if !unchanged && *method == Method::GET && image.origin != ImageOrigin::Placeholder
-    {
-        match state.covers.acquire_delivery() {
-            Ok(permit) => Some(permit),
-            Err(_) => {
-                image = coverart::placeholder(size);
-                unchanged = false;
-                None
+    let unchanged = not_modified(&image, method, request_headers);
+    if unchanged && *method == Method::POST {
+        return (
+            StatusCode::PRECONDITION_FAILED,
+            [(h::CACHE_CONTROL, "private, no-store")],
+        )
+            .into_response();
+    }
+    let permit =
+        if !unchanged && *method != Method::HEAD && image.origin != ImageOrigin::Placeholder {
+            match state.covers.acquire_delivery() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    image = coverart::placeholder(size);
+                    None
+                }
             }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let mut response = Response::builder()
         .status(if unchanged {
             StatusCode::NOT_MODIFIED
@@ -197,6 +234,8 @@ fn image_response(
             .header(h::CACHE_CONTROL, "private, no-store, max-age=0")
             .header(h::PRAGMA, "no-cache")
             .header(h::EXPIRES, "0"),
+        // 表单把认证信息和封面 ID 放在正文里，不同资源共用同一请求地址。
+        _ if *method == Method::POST => response.header(h::CACHE_CONTROL, "private, no-store"),
         ImageOrigin::Stale => response.header(h::CACHE_CONTROL, "private, no-cache, max-age=0"),
         ImageOrigin::Uploaded => response.header(h::CACHE_CONTROL, "private, no-cache"),
         ImageOrigin::Board => response.header(h::CACHE_CONTROL, "private, max-age=86400"),

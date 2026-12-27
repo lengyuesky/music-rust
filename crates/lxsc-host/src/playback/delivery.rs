@@ -101,14 +101,7 @@ impl Playback {
         elapsed: Duration,
     ) {
         if let Some(mut log) = log {
-            log.delivery = Some(
-                if stage == "redirect" {
-                    "redirect"
-                } else {
-                    "proxy"
-                }
-                .into(),
-            );
+            // 准备阶段已记录交付方式。票据或用户校验失败时也要保留它。
             log.outcome = Some(outcome.into());
             log.status = Some(status.as_u16().to_string());
             log.updated_at = now_ms();
