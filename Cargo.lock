@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "lxsc-plugin-musicsdk"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "lxsc-plugin-subsonic"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",

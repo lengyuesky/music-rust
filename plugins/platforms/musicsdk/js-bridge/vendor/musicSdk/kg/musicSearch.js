@@ -1,7 +1,9 @@
+// lxsc Rust 插件修改（2026-12-27）：校验音质文件大小，并保留去重前页长。
 // lxsc Rust 插件修改标记（2026-12-02）：本文件已修改，具体内容见 js-bridge/vendor/PATCHES.md。
 // lxsc 修改标记（2026-09-06 补记）：在歌曲结果中补充歌手 ID；详见 js-bridge/vendor/PATCHES.md。
 import { httpFetch } from '../../request'
-import { decodeName, formatPlayTime, sizeFormate } from '../../index'
+import { decodeName, formatPlayTime } from '../../index'
+import { buildQualities } from './quality'
 import { formatSingerName } from '../utils'
 
 
@@ -15,40 +17,12 @@ export default {
     return searchRequest.promise.then(({ body }) => body)
   },
   filterData(rawData) {
-    const types = []
-    const _types = {}
-    if (rawData.FileSize !== 0) {
-      let size = sizeFormate(rawData.FileSize)
-      types.push({ type: '128k', size, hash: rawData.FileHash })
-      _types['128k'] = {
-        size,
-        hash: rawData.FileHash,
-      }
-    }
-    if (rawData.HQFileSize !== 0) {
-      let size = sizeFormate(rawData.HQFileSize)
-      types.push({ type: '320k', size, hash: rawData.HQFileHash })
-      _types['320k'] = {
-        size,
-        hash: rawData.HQFileHash,
-      }
-    }
-    if (rawData.SQFileSize !== 0) {
-      let size = sizeFormate(rawData.SQFileSize)
-      types.push({ type: 'flac', size, hash: rawData.SQFileHash })
-      _types.flac = {
-        size,
-        hash: rawData.SQFileHash,
-      }
-    }
-    if (rawData.ResFileSize !== 0) {
-      let size = sizeFormate(rawData.ResFileSize)
-      types.push({ type: 'flac24bit', size, hash: rawData.ResFileHash })
-      _types.flac24bit = {
-        size,
-        hash: rawData.ResFileHash,
-      }
-    }
+    const { types, _types } = buildQualities([
+      ['128k', rawData.FileSize, rawData.FileHash],
+      ['320k', rawData.HQFileSize, rawData.HQFileHash],
+      ['flac', rawData.SQFileSize, rawData.SQFileHash],
+      ['flac24bit', rawData.ResFileSize, rawData.ResFileHash],
+    ])
     return {
       singer: decodeName(formatSingerName(rawData.Singers, 'name')),
       singerId: rawData.Singers?.[0]?.id || rawData.Singers?.[0]?.singerid || rawData.SingerId,
@@ -101,6 +75,7 @@ export default {
 
       return Promise.resolve({
         list,
+        rawCount: result.data.lists.length,
         allPage: this.allPage,
         limit,
         total: this.total,

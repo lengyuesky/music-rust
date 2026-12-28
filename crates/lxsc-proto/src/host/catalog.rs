@@ -91,9 +91,13 @@ fn check_platform(platform: &str) -> Result<(), ValidationError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CatalogSearchTracksResponse {
     pub items: Vec<Track>,
     pub failed: Vec<String>,
+    /// 已成功平台是否还有下一页。旧宿主缺少此字段时，调用方仍需按原逻辑翻页。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
 }
 
 /// `stream: true` 时每个平台输出一行，不包裹在分页对象中。

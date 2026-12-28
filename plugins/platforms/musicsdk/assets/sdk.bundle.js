@@ -3800,6 +3800,26 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
   };
   var kw_default = kw;
 
+  // vendor/musicSdk/kg/quality.js
+  var buildQualities = (entries) => {
+    const types = [];
+    const _types = {};
+    for (const [type, rawSize, hash] of entries) {
+      const bytes = typeof rawSize === "string" ? Number(rawSize) : rawSize;
+      if (!Number.isSafeInteger(bytes) || bytes <= 0) continue;
+      const size = sizeFormate(bytes);
+      types.push({ type, size, hash });
+      _types[type] = { size, hash };
+    }
+    return { types, _types };
+  };
+  var audioQualities = (audio) => buildQualities([
+    ["128k", audio.filesize, audio.hash],
+    ["320k", audio.filesize_320, audio.hash_320],
+    ["flac", audio.filesize_flac, audio.hash_flac],
+    ["flac24bit", audio.filesize_high, audio.hash_high]
+  ]);
+
   // vendor/musicSdk/kg/leaderboard.js
   var boardList2 = [{ id: "kg__8888", name: "TOP500", bangid: "8888" }, { id: "kg__6666", name: "\u98D9\u5347\u699C", bangid: "6666" }, { id: "kg__59703", name: "\u8702\u9E1F\u6D41\u884C\u97F3\u4E50\u699C", bangid: "59703" }, { id: "kg__52144", name: "\u6296\u97F3\u70ED\u6B4C\u699C", bangid: "52144" }, { id: "kg__52767", name: "\u5FEB\u624B\u70ED\u6B4C\u699C", bangid: "52767" }, { id: "kg__24971", name: "DJ\u70ED\u6B4C\u699C", bangid: "24971" }, { id: "kg__23784", name: "\u7F51\u7EDC\u7EA2\u6B4C\u699C", bangid: "23784" }, { id: "kg__44412", name: "\u8BF4\u5531\u5148\u950B\u699C", bangid: "44412" }, { id: "kg__31308", name: "\u5185\u5730\u699C", bangid: "31308" }, { id: "kg__33160", name: "\u7535\u97F3\u699C", bangid: "33160" }, { id: "kg__31313", name: "\u9999\u6E2F\u5730\u533A\u699C", bangid: "31313" }, { id: "kg__51341", name: "\u6C11\u8C23\u699C", bangid: "51341" }, { id: "kg__54848", name: "\u53F0\u6E7E\u5730\u533A\u699C", bangid: "54848" }, { id: "kg__31310", name: "\u6B27\u7F8E\u699C", bangid: "31310" }, { id: "kg__33162", name: "ACG\u65B0\u6B4C\u699C", bangid: "33162" }, { id: "kg__31311", name: "\u97E9\u56FD\u699C", bangid: "31311" }, { id: "kg__31312", name: "\u65E5\u672C\u699C", bangid: "31312" }, { id: "kg__49225", name: "80\u540E\u70ED\u6B4C\u699C", bangid: "49225" }, { id: "kg__49223", name: "90\u540E\u70ED\u6B4C\u699C", bangid: "49223" }, { id: "kg__49224", name: "00\u540E\u70ED\u6B4C\u699C", bangid: "49224" }, { id: "kg__33165", name: "\u7CA4\u8BED\u91D1\u66F2\u699C", bangid: "33165" }, { id: "kg__33166", name: "\u6B27\u7F8E\u91D1\u66F2\u699C", bangid: "33166" }, { id: "kg__33163", name: "\u5F71\u89C6\u91D1\u66F2\u699C", bangid: "33163" }, { id: "kg__51340", name: "\u4F24\u611F\u699C", bangid: "51340" }, { id: "kg__35811", name: "\u4F1A\u5458\u4E13\u4EAB\u699C", bangid: "35811" }, { id: "kg__37361", name: "\u96F7\u8FBE\u699C", bangid: "37361" }, { id: "kg__21101", name: "\u5206\u4EAB\u699C", bangid: "21101" }, { id: "kg__46910", name: "\u7EFC\u827A\u65B0\u6B4C\u699C", bangid: "46910" }, { id: "kg__30972", name: "\u9177\u72D7\u97F3\u4E50\u4EBA\u539F\u521B\u699C", bangid: "30972" }, { id: "kg__60170", name: "\u95FD\u5357\u8BED\u699C", bangid: "60170" }, { id: "kg__65234", name: "\u513F\u6B4C\u699C", bangid: "65234" }, { id: "kg__4681", name: "\u7F8E\u56FDBillBoard\u699C", bangid: "4681" }, { id: "kg__25028", name: "Beatport\u7535\u5B50\u821E\u66F2\u699C", bangid: "25028" }, { id: "kg__4680", name: "\u82F1\u56FD\u5355\u66F2\u699C", bangid: "4680" }, { id: "kg__38623", name: "\u97E9\u56FDMelon\u97F3\u4E50\u699C", bangid: "38623" }, { id: "kg__42807", name: "joox\u672C\u5730\u70ED\u6B4C\u699C", bangid: "42807" }, { id: "kg__36107", name: "\u5C0F\u8BED\u79CD\u70ED\u6B4C\u699C", bangid: "36107" }, { id: "kg__4673", name: "\u65E5\u672C\u516C\u4FE1\u699C", bangid: "4673" }, { id: "kg__46868", name: "\u65E5\u672CSPACE SHOWER\u699C", bangid: "46868" }, { id: "kg__42808", name: "KKBOX\u98CE\u4E91\u699C", bangid: "42808" }, { id: "kg__60171", name: "\u8D8A\u5357\u8BED\u699C", bangid: "60171" }, { id: "kg__60172", name: "\u6CF0\u8BED\u699C", bangid: "60172" }, { id: "kg__59895", name: "R&B\u699C", bangid: "59895" }, { id: "kg__59896", name: "\u6447\u6EDA\u699C", bangid: "59896" }, { id: "kg__59897", name: "\u7235\u58EB\u699C", bangid: "59897" }, { id: "kg__59898", name: "\u4E61\u6751\u97F3\u4E50\u699C", bangid: "59898" }, { id: "kg__59900", name: "\u7EAF\u97F3\u4E50\u699C", bangid: "59900" }, { id: "kg__59899", name: "\u53E4\u5178\u699C", bangid: "59899" }, { id: "kg__22603", name: "5sing\u97F3\u4E50\u699C", bangid: "22603" }, { id: "kg__21335", name: "\u7E41\u661F\u97F3\u4E50\u699C", bangid: "21335" }, { id: "kg__33161", name: "\u53E4\u98CE\u65B0\u6B4C\u699C", bangid: "33161" }];
   var leaderboard_default2 = {
@@ -3889,40 +3909,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     },
     filterData(rawList) {
       return rawList.map((item) => {
-        const types = [];
-        const _types = {};
-        if (item.filesize !== 0) {
-          let size = sizeFormate(item.filesize);
-          types.push({ type: "128k", size, hash: item.hash });
-          _types["128k"] = {
-            size,
-            hash: item.hash
-          };
-        }
-        if (item["320filesize"] !== 0) {
-          let size = sizeFormate(item["320filesize"]);
-          types.push({ type: "320k", size, hash: item["320hash"] });
-          _types["320k"] = {
-            size,
-            hash: item["320hash"]
-          };
-        }
-        if (item.sqfilesize !== 0) {
-          let size = sizeFormate(item.sqfilesize);
-          types.push({ type: "flac", size, hash: item.sqhash });
-          _types.flac = {
-            size,
-            hash: item.sqhash
-          };
-        }
-        if (item.filesize_high !== 0) {
-          let size = sizeFormate(item.filesize_high);
-          types.push({ type: "flac24bit", size, hash: item.hash_high });
-          _types.flac24bit = {
-            size,
-            hash: item.hash_high
-          };
-        }
+        const { types, _types } = buildQualities([
+          ["128k", item.filesize, item.hash],
+          ["320k", item["320filesize"], item["320hash"]],
+          ["flac", item.sqfilesize, item.sqhash],
+          ["flac24bit", item.filesize_high, item.hash_high]
+        ]);
         return {
           singer: formatSingerName(item.authors, "author_name"),
           singerId: item.authors?.[0]?.author_id || item.authors?.[0]?.id || item.singerid,
@@ -4630,40 +4622,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     },
     filterData(rawList) {
       return rawList.map((item) => {
-        const types = [];
-        const _types = {};
-        if (item.filesize !== 0) {
-          let size = sizeFormate(item.filesize);
-          types.push({ type: "128k", size, hash: item.hash });
-          _types["128k"] = {
-            size,
-            hash: item.hash
-          };
-        }
-        if (item.filesize_320 !== 0) {
-          let size = sizeFormate(item.filesize_320);
-          types.push({ type: "320k", size, hash: item.hash_320 });
-          _types["320k"] = {
-            size,
-            hash: item.hash_320
-          };
-        }
-        if (item.filesize_ape !== 0) {
-          let size = sizeFormate(item.filesize_ape);
-          types.push({ type: "ape", size, hash: item.hash_ape });
-          _types.ape = {
-            size,
-            hash: item.hash_ape
-          };
-        }
-        if (item.filesize_flac !== 0) {
-          let size = sizeFormate(item.filesize_flac);
-          types.push({ type: "flac", size, hash: item.hash_flac });
-          _types.flac = {
-            size,
-            hash: item.hash_flac
-          };
-        }
+        const { types, _types } = buildQualities([
+          ["128k", item.filesize, item.hash],
+          ["320k", item.filesize_320, item.hash_320],
+          ["ape", item.filesize_ape, item.hash_ape],
+          ["flac", item.filesize_flac, item.hash_flac]
+        ]);
         return {
           singer: decodeName(item.singername),
           name: decodeName(item.songname),
@@ -4752,40 +4716,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         const albumInfo = item.album_info || {};
         if (ids.has(item.audio_info.audio_id)) return;
         ids.add(item.audio_info.audio_id);
-        const types = [];
-        const _types = {};
-        if (item.audio_info.filesize !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize));
-          types.push({ type: "128k", size, hash: item.audio_info.hash });
-          _types["128k"] = {
-            size,
-            hash: item.audio_info.hash
-          };
-        }
-        if (item.audio_info.filesize_320 !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_320));
-          types.push({ type: "320k", size, hash: item.audio_info.hash_320 });
-          _types["320k"] = {
-            size,
-            hash: item.audio_info.hash_320
-          };
-        }
-        if (item.audio_info.filesize_flac !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_flac));
-          types.push({ type: "flac", size, hash: item.audio_info.hash_flac });
-          _types.flac = {
-            size,
-            hash: item.audio_info.hash_flac
-          };
-        }
-        if (item.audio_info.filesize_high !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_high));
-          types.push({ type: "flac24bit", size, hash: item.audio_info.hash_high });
-          _types.flac24bit = {
-            size,
-            hash: item.audio_info.hash_high
-          };
-        }
+        const { types, _types } = audioQualities(item.audio_info);
         list.push({
           singer: decodeName(item.author_name),
           name: decodeName(item.songname),
@@ -4891,40 +4822,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       return searchRequest.promise.then(({ body }) => body);
     },
     filterData(rawData) {
-      const types = [];
-      const _types = {};
-      if (rawData.FileSize !== 0) {
-        let size = sizeFormate(rawData.FileSize);
-        types.push({ type: "128k", size, hash: rawData.FileHash });
-        _types["128k"] = {
-          size,
-          hash: rawData.FileHash
-        };
-      }
-      if (rawData.HQFileSize !== 0) {
-        let size = sizeFormate(rawData.HQFileSize);
-        types.push({ type: "320k", size, hash: rawData.HQFileHash });
-        _types["320k"] = {
-          size,
-          hash: rawData.HQFileHash
-        };
-      }
-      if (rawData.SQFileSize !== 0) {
-        let size = sizeFormate(rawData.SQFileSize);
-        types.push({ type: "flac", size, hash: rawData.SQFileHash });
-        _types.flac = {
-          size,
-          hash: rawData.SQFileHash
-        };
-      }
-      if (rawData.ResFileSize !== 0) {
-        let size = sizeFormate(rawData.ResFileSize);
-        types.push({ type: "flac24bit", size, hash: rawData.ResFileHash });
-        _types.flac24bit = {
-          size,
-          hash: rawData.ResFileHash
-        };
-      }
+      const { types, _types } = buildQualities([
+        ["128k", rawData.FileSize, rawData.FileHash],
+        ["320k", rawData.HQFileSize, rawData.HQFileHash],
+        ["flac", rawData.SQFileSize, rawData.SQFileHash],
+        ["flac24bit", rawData.ResFileSize, rawData.ResFileHash]
+      ]);
       return {
         singer: decodeName(formatSingerName(rawData.Singers, "name")),
         singerId: rawData.Singers?.[0]?.id || rawData.Singers?.[0]?.singerid || rawData.SingerId,
@@ -4973,6 +4876,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         this.allPage = Math.ceil(this.total / limit);
         return Promise.resolve({
           list,
+          rawCount: result.data.lists.length,
           allPage: this.allPage,
           limit,
           total: this.total,
@@ -5248,40 +5152,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       if (!item) return;
       if (ids.has(item.audio_info.audio_id)) return;
       ids.add(item.audio_info.audio_id);
-      const types = [];
-      const _types = {};
-      if (item.audio_info.filesize !== "0") {
-        let size = sizeFormate(parseInt(item.audio_info.filesize));
-        types.push({ type: "128k", size, hash: item.audio_info.hash });
-        _types["128k"] = {
-          size,
-          hash: item.audio_info.hash
-        };
-      }
-      if (item.audio_info.filesize_320 !== "0") {
-        let size = sizeFormate(parseInt(item.audio_info.filesize_320));
-        types.push({ type: "320k", size, hash: item.audio_info.hash_320 });
-        _types["320k"] = {
-          size,
-          hash: item.audio_info.hash_320
-        };
-      }
-      if (item.audio_info.filesize_flac !== "0") {
-        let size = sizeFormate(parseInt(item.audio_info.filesize_flac));
-        types.push({ type: "flac", size, hash: item.audio_info.hash_flac });
-        _types.flac = {
-          size,
-          hash: item.audio_info.hash_flac
-        };
-      }
-      if (item.audio_info.filesize_high !== "0") {
-        let size = sizeFormate(parseInt(item.audio_info.filesize_high));
-        types.push({ type: "flac24bit", size, hash: item.audio_info.hash_high });
-        _types.flac24bit = {
-          size,
-          hash: item.audio_info.hash_high
-        };
-      }
+      const { types, _types } = audioQualities(item.audio_info);
       list.push({
         singer: decodeName(item.author_name),
         singerId: item.authors?.[0]?.author_id || item.authors?.[0]?.id || item.audio_info?.author_id,
@@ -6121,11 +5992,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       if (limit == null) limit = this.limit;
       return this.musicSearch(str, page, limit).then(({ body, meta }) => {
         let list = this.handleResult(body.item_song);
-        this.total = meta.estimate_sum;
+        this.total = meta?.estimate_sum;
         this.page = page;
         this.allPage = Math.ceil(this.total / limit);
         return Promise.resolve({
           list,
+          rawCount: body.item_song.length,
           allPage: this.allPage,
           limit,
           total: this.total,
@@ -8239,6 +8111,7 @@ ${result.lyric}`;
         this.allPage = Math.ceil(this.total / limit);
         return {
           list,
+          rawCount: songResultData.resultList.length,
           allPage: this.allPage,
           limit,
           total: this.total,

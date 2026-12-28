@@ -43,6 +43,7 @@
     "vendor/musicSdk/kg/musicInfo.js",
     "vendor/musicSdk/kg/musicSearch.js",
     "vendor/musicSdk/kg/pic.js",
+    "vendor/musicSdk/kg/quality.js",
     "vendor/musicSdk/kg/singer.js",
     "vendor/musicSdk/kg/songList.js",
     "vendor/musicSdk/kg/util.js",

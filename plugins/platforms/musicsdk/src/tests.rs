@@ -693,6 +693,51 @@ macro_rules! real_search {
 real_search!(网易云真实搜索 => "wy", qq真实搜索 => "tx", 酷我真实搜索 => "kw", 酷狗真实搜索 => "kg", 咪咕真实搜索 => "mg");
 
 #[tokio::test]
+async fn 满页缺少总数时过滤或去重后仍可翻页() {
+    let http = Http::new().await;
+    let env = environment(&http).await;
+    for (platform, path, body) in [
+        (
+            "kg",
+            "song_search_v2",
+            json!({
+                "error_code":0, "data":{"lists":[kg_search_song(), kg_search_song()]}
+            }),
+        ),
+        (
+            "tx",
+            "musicu.fcg",
+            json!({
+                "code":0, "req":{"code":0, "data":{"body":{"item_song":[tx_song(), {}]}}}
+            }),
+        ),
+        (
+            "mg",
+            "searchAll",
+            json!({
+                "code":"000000", "songResultData":{"resultList":[[mg_search_song()], [mg_search_song()]]}
+            }),
+        ),
+    ] {
+        for (limit, has_more) in [(2, true), (3, false)] {
+            http.push(Reply::json(path, body.clone()));
+            let page = operation(&env, platform)
+                .search_tracks(SearchRequest {
+                    query: "测试曲目".into(),
+                    page: 1,
+                    limit,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.items.len(), 1, "{platform}");
+            assert_eq!(page.total, None, "{platform}");
+            assert_eq!(page.has_more, has_more, "{platform} limit={limit}");
+        }
+    }
+    http.drained();
+}
+
+#[tokio::test]
 async fn 网易云单曲搜索保留有效曲目和缺少总数时的原始分页() {
     let http = Http::new().await;
     let env = environment(&http).await;
@@ -773,3 +818,48 @@ macro_rules! real_track {
     )+ };
 }
 real_track!(网易云真实单曲 => "wy", qq真实单曲 => "tx", 酷我真实单曲 => "kw", 酷狗真实单曲 => "kg", 咪咕真实单曲 => "mg");
+
+#[tokio::test]
+async fn 酷狗缺少有效无损文件大小时搜索和详情只声明可用音质() {
+    let http = Http::new().await;
+    let env = environment(&http).await;
+    let mut song = kg_search_song();
+    song["HQFileSize"] = json!("2000");
+    song["SQFileSize"] = json!("0");
+    song.as_object_mut().unwrap().remove("ResFileSize");
+    http.push(Reply::json(
+        "song_search_v2",
+        json!({"error_code":0,"data":{"total":1,"lists":[song]}}),
+    ));
+    let mut info = kg_info_song();
+    info["audio_info"]["filesize_320"] = json!(2000);
+    info["audio_info"]["filesize_flac"] = Value::Null;
+    info["audio_info"]["filesize_high"] = json!(0);
+    http.push(Reply::json(
+        "album_audio/audio",
+        json!({"error_code":0,"data":[[info]]}),
+    ));
+
+    let page = operation(&env, "kg").search_tracks(search()).await.unwrap();
+    let detail = operation(&env, "kg")
+        .track(TrackRequest {
+            key: page.items[0].key.clone(),
+        })
+        .await
+        .unwrap();
+    for track in [&page.items[0], &detail] {
+        assert_eq!(track.qualities, [Quality::K128, Quality::K320]);
+        let extra = track.extra.as_ref().unwrap();
+        let types = extra["types"].as_array().unwrap();
+        let by_type = extra["_types"].as_object().unwrap();
+        assert_eq!(types.len(), 2);
+        assert_eq!(by_type.len(), 2);
+        for (entry, (kind, hash)) in types.iter().zip([("128k", "abcdef0123"), ("320k", "HQ")]) {
+            assert_eq!(entry["type"], kind);
+            assert_eq!(entry["hash"], hash);
+            assert_eq!(by_type[kind]["hash"], hash);
+            assert_eq!(by_type[kind]["size"], entry["size"]);
+        }
+    }
+    http.drained();
+}

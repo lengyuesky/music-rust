@@ -181,9 +181,10 @@ pub(crate) fn page<T>(
     limit: u32,
 ) -> PluginResult<Page<T>> {
     let total = total(value)?;
-    let raw_len = list(value)?.len();
+    // 搜索桥接层可能已去重或过滤无效条目。总数未知时按过滤前的页长判断。
+    let raw_len = (list(value)?.len() as u64).max(value["rawCount"].as_u64().unwrap_or_default());
     let has_more = limit > 0
-        && total.map_or(raw_len >= limit as usize, |total| {
+        && total.map_or(raw_len >= u64::from(limit), |total| {
             u64::from(page) * u64::from(limit) < total
         });
     Ok(Page {

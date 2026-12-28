@@ -39,6 +39,8 @@ pub struct Call {
 
 pub struct Data {
     pub calls: Vec<Call>,
+    pub search_limit: u32,
+    pub failed_platforms: Vec<String>,
     pub tracks: Vec<Track>,
     pub artists: Vec<ArtistRef>,
     pub albums: Vec<AlbumRef>,
@@ -66,6 +68,8 @@ impl Default for Data {
         );
         Self {
             calls: Vec::new(),
+            search_limit: 2,
+            failed_platforms: vec!["tx".into()],
             tracks,
             artists: (0..8).map(artist).collect(),
             albums: (0..8).map(album).collect(),
@@ -410,7 +414,7 @@ fn evaluate(data: &mut Data, path: &str, body: Value) -> Result<Value, PluginErr
         }),
         "settings" => value(SettingsResponse {
             default_quality: Quality::Flac,
-            search_limit: 2,
+            search_limit: data.search_limit,
             public_playlists: true,
             platforms: vec![PlatformInfo {
                 id: "wy".into(),
@@ -500,9 +504,19 @@ fn evaluate(data: &mut Data, path: &str, body: Value) -> Result<Value, PluginErr
             if request.query == "故障" {
                 return Err(fail(ErrorCode::Unavailable));
             }
+            let limit = if request.query == "短页仍有后续" {
+                request.limit.min(2)
+            } else {
+                request.limit
+            };
+            let items = window(&data.tracks, request.page, limit);
+            if request.query == "旧版短页" {
+                return Ok(json!({"items": items, "failed": data.failed_platforms}));
+            }
             value(CatalogSearchTracksResponse {
-                items: window(&data.tracks, request.page, request.limit),
-                failed: vec!["tx".into()],
+                items,
+                failed: data.failed_platforms.clone(),
+                has_more: Some(request.page * limit < data.tracks.len() as u32),
             })
         }
         "catalog/search/artists" => {

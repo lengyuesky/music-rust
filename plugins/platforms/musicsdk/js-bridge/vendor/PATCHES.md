@@ -77,6 +77,12 @@ Rust 侧只声明原生能力：歌手/专辑搜索仅 wy、tx；歌手详情/�
 
 `musicSdk/wy/musicSearch.js` 与歌手、专辑搜索共用 `/api/cloudsearch/pc`，单曲使用 `type=1`，按请求页长计算偏移。读取 `result.songs` 和 `songCount`，允许零命中时省略列表。缺少歌手和专辑时保留曲目，缺少总数时保留原始页长供 Rust 判断下一页。每页仅请求一次，业务失败和异常响应继续向宿主报错。
 
+## 搜索分页与酷狗音质（2026-12-27）
+
+酷狗、QQ 和咪咕的 `musicSearch.js` 返回去重或过滤前的页长 `rawCount`，Rust 在总数缺失时用它判断是否继续翻页。QQ 允许省略 `meta`。
+
+酷狗的 `musicSearch.js`、`musicInfo.js`、`leaderboard.js` 和 `songList.js` 通过新增的 `kg/quality.js` 同步生成 `types` 和 `_types`。仅正整数大小的文件对应可用档位，兼容数字和数字字符串。
+
 ## 可复现产物与摘要
 
 `../rebuild` 通过 Docker 安装锁定版本依赖到容器卷 `/cache/node/lxsc-musicsdk-bundle`，源码树不生成 node_modules。它生成 `assets/sdk.bundle.js`、输入清单、npm 完整许可证与 [`licenses/vendor-provenance.json`](../../licenses/vendor-provenance.json)。`--check` 逐字节比较这些提交产物，不覆盖源码树产物。

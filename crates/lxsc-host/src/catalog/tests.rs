@@ -829,7 +829,7 @@ async fn 多平台交错合并部分失败与全部失败() {
                     (1..=if platform == "fa" { 3 } else { 1 })
                         .map(|key| track(&platform, &key.to_string()))
                         .collect(),
-                    false,
+                    platform == "fb",
                 ))
             }
         })
@@ -845,6 +845,7 @@ async fn 多平台交错合并部分失败与全部失败() {
         ["tr-fa-1", "tr-fb-1", "tr-fa-2", "tr-fa-3"]
     );
     assert_eq!(result.failed, ["fc"]);
+    assert_eq!(result.has_more, Some(true));
     assert!(
         fixture
             .catalog
@@ -1990,6 +1991,10 @@ async fn 搜索交付与业务无需网页提取器且绝不泄漏附带数据()
                 .all(|track| track.get("extra").is_none())
         );
         assert_eq!(value["items"][0]["id"], "tr-fa-1");
+        assert_eq!(
+            value.get("hasMore"),
+            (!stream).then_some(&Value::Bool(false))
+        );
     }
 }
 

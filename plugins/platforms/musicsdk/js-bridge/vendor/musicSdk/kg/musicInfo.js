@@ -1,5 +1,7 @@
+// lxsc Rust 插件修改（2026-12-27）：按有效文件大小声明音质。
 // lxsc 修改标记（2026-09-06 补记）：在歌曲结果中补充歌手 ID；详见 js-bridge/vendor/PATCHES.md。
-import { decodeName, formatPlayTime, sizeFormate } from '../../index'
+import { decodeName, formatPlayTime } from '../../index'
+import { audioQualities } from './quality'
 import { createHttpFetch } from './util'
 
 const createGetMusicInfosTask = (hashs) => {
@@ -46,40 +48,7 @@ export const filterMusicInfoList = (rawList) => {
     if (!item) return
     if (ids.has(item.audio_info.audio_id)) return
     ids.add(item.audio_info.audio_id)
-    const types = []
-    const _types = {}
-    if (item.audio_info.filesize !== '0') {
-      let size = sizeFormate(parseInt(item.audio_info.filesize))
-      types.push({ type: '128k', size, hash: item.audio_info.hash })
-      _types['128k'] = {
-        size,
-        hash: item.audio_info.hash,
-      }
-    }
-    if (item.audio_info.filesize_320 !== '0') {
-      let size = sizeFormate(parseInt(item.audio_info.filesize_320))
-      types.push({ type: '320k', size, hash: item.audio_info.hash_320 })
-      _types['320k'] = {
-        size,
-        hash: item.audio_info.hash_320,
-      }
-    }
-    if (item.audio_info.filesize_flac !== '0') {
-      let size = sizeFormate(parseInt(item.audio_info.filesize_flac))
-      types.push({ type: 'flac', size, hash: item.audio_info.hash_flac })
-      _types.flac = {
-        size,
-        hash: item.audio_info.hash_flac,
-      }
-    }
-    if (item.audio_info.filesize_high !== '0') {
-      let size = sizeFormate(parseInt(item.audio_info.filesize_high))
-      types.push({ type: 'flac24bit', size, hash: item.audio_info.hash_high })
-      _types.flac24bit = {
-        size,
-        hash: item.audio_info.hash_high,
-      }
-    }
+    const { types, _types } = audioQualities(item.audio_info)
     list.push({
       singer: decodeName(item.author_name),
       singerId: item.authors?.[0]?.author_id || item.authors?.[0]?.id || item.audio_info?.author_id,

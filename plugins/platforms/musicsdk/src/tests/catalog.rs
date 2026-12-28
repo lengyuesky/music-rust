@@ -601,6 +601,8 @@ async fn 酷狗直接collection和gcid标识读取全局歌单() {
         let mut song = kg_info_song();
         if id.starts_with("collection_") {
             song["album_info"] = Value::Null;
+            song["audio_info"]["filesize_flac"] = json!(0);
+            song["audio_info"]["filesize_high"] = Value::Null;
         }
         http.push(Reply::json(
             "album_audio/audio",
@@ -623,6 +625,10 @@ async fn 酷狗直接collection和gcid标识读取全局歌单() {
         result.page.items[0].validate_platform_result().unwrap();
         if id.starts_with("collection_") {
             assert!(result.page.items[0].album.is_none());
+            assert_eq!(
+                result.page.items[0].qualities,
+                [Quality::K128, Quality::K320]
+            );
         }
         let observed = http.state.observed.lock().unwrap();
         for endpoint in ["/special/info_v2?", "/special/song_v2?"] {

@@ -266,6 +266,7 @@ fn host_auth_and_library_models() {
         json!({"query":"晴天","page":1,"limit":10,"stream":false}),
     );
     roundtrip::<host::CatalogSearchTracksResponse>(json!({"items":[],"failed":["wy"]}));
+    roundtrip::<host::CatalogSearchTracksResponse>(json!({"items":[],"failed":[],"hasMore":false}));
     let line =
         roundtrip::<host::SearchTracksLine>(json!({"platform":"wy","items":[],"error":null}));
     assert!(!serde_json::to_string(&line).unwrap().contains('\n'));

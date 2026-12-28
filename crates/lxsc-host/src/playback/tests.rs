@@ -1513,6 +1513,31 @@ async fn 直链重试切歌返回只用缓存_再次起播仍能换链() {
     let response = media::deliver_web_audio(state, &old, 1, &client, None).await;
     assert_eq!(response.headers()[header::LOCATION], alternate);
     assert_eq!(get(&a, Some("bytes=44-")).await, server.url);
+
+    // 首次起播前就准备的分段尚未见过 A。切到 B 再返回后，它只能属于第一轮 A。
+    a.client.session = Some("early-segment".into());
+    b.client.session = a.client.session.clone();
+    let early = prepare(&a, segment.clone()).await;
+    let before = fixture.mock.calls().len();
+    assert_eq!(get(&a, None).await, server.url);
+    assert_eq!(get(&b, None).await, second);
+    assert_eq!(get(&a, None).await, server.url);
+    let response = media::deliver_web_audio(state, &early, 1, &segment, None).await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()[header::LOCATION], server.url);
+    assert_eq!(fixture.mock.calls().len(), before);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let location = get(&a, None).await;
+    let events = recent_events(state, 0).await;
+    for stage in ["redirect_start", "redirect_retry", "redirect_alternative"] {
+        assert_eq!(
+            events.iter().filter(|e| e.stage == stage).count(),
+            1,
+            "{stage}"
+        );
+    }
+    assert_eq!(fixture.mock.calls().len(), before + 1);
+    assert_eq!(location, alternate);
     state.playback.shutdown().await;
     state.sources.shutdown().await;
     server.close().await;

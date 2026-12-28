@@ -441,6 +441,47 @@ async fn 关键词搜索跨页按实际数量分页且平台失败不造成跳�
 }
 
 #[tokio::test]
+async fn 单平台重复搜索按宿主末页标志停止且兼容旧版短页() {
+    for (query, expected) in [
+        ("wy:短页已结束", vec![1, 1]),
+        ("wy:短页仍有后续", vec![1, 2, 1, 2]),
+        ("wy:旧版短页", vec![1, 2, 1, 2]),
+    ] {
+        let fixture = Fixture::new().await;
+        {
+            let mut data = fixture.data.lock().unwrap();
+            data.tracks.truncate(3);
+            data.search_limit = 20;
+            data.failed_platforms.clear();
+        }
+        for _ in 0..2 {
+            let root = fixture
+                .get(
+                    "search3",
+                    &[
+                        ("query", query),
+                        ("songCount", "20"),
+                        ("artistCount", "0"),
+                        ("albumCount", "0"),
+                    ],
+                )
+                .await
+                .ok();
+            assert_eq!(root["searchResult3"]["song"].as_array().unwrap().len(), 3);
+        }
+        assert!(fixture.calls("catalog/search/artists").is_empty());
+        assert!(fixture.calls("catalog/search/albums").is_empty());
+        let mut pages = Vec::new();
+        for call in fixture.calls("catalog/search/tracks") {
+            assert_eq!(call.body["platforms"], json!(["wy"]));
+            assert_eq!(call.body["limit"], 20);
+            pages.push(call.body["page"].as_u64().unwrap());
+        }
+        assert_eq!(pages, expected, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn 零数量不访问相应搜索能力而本地搜索不访问平台() {
     let fixture = Fixture::new().await;
     let root = fixture

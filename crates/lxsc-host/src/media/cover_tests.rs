@@ -99,6 +99,81 @@ async fn 上传封面处理head条件请求和安全缓存头() {
 }
 
 #[tokio::test]
+async fn 歌单换回较早上传的封面后仅凭修改日期仍须返回新绑定图片() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::for_test(directory.path()).await;
+    seed_users(&state.db).await;
+    seed_cover(&state.db, true).await;
+    state
+        .db
+        .main_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO playlist_covers(id, user_id, content_type, data, created_at)
+                 SELECT 'earlier', user_id, content_type, ?1, created_at - 2000
+                 FROM playlist_covers WHERE id = 'uploaded'",
+                [&crate::coverart::tests::png(8, 12)[..]],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let owner = state.db.cover_actor(1).await.unwrap().unwrap();
+    let read = async |id: &str| state.db.read_cover(id, owner).await.unwrap().unwrap();
+    let earlier = read("earlier").await;
+    let recent = read("uploaded").await;
+    assert_eq!(recent.created_at - earlier.created_at, 2000);
+    assert_ne!(recent.data, earlier.data);
+
+    let target = CoverTarget::Playlist {
+        playlist_id: "pl-test".into(),
+    };
+    let get = async |headers: &HeaderMap| {
+        serve_cover(&state, 2, &target, None, &Method::GET, headers, None)
+            .await
+            .unwrap()
+    };
+    let mut headers = HeaderMap::new();
+    let first = get(&headers).await;
+    let etag = first.headers()[h::ETAG].clone();
+    assert_eq!(
+        to_bytes(first.into_body(), 8 << 20).await.unwrap(),
+        recent.data
+    );
+    state
+        .library
+        .update(lxsc_proto::host::PlaylistsUpdateRequest {
+            user_id: 1,
+            id: "pl-test".into(),
+            name: None,
+            comment: None,
+            public: None,
+            cover_id: Some(earlier.id),
+        })
+        .await
+        .unwrap();
+
+    // 模拟升级前缓存了上一张图上传时间的客户端。
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(recent.created_at as u64);
+    headers.insert(
+        h::IF_MODIFIED_SINCE,
+        HeaderValue::from_str(&httpdate::fmt_http_date(time)).unwrap(),
+    );
+    let dated = get(&headers).await;
+    assert_eq!(dated.status(), StatusCode::OK);
+    assert!(!dated.headers().contains_key(h::LAST_MODIFIED));
+    let current = dated.headers()[h::ETAG].clone();
+    assert_ne!(current, etag);
+    assert_eq!(
+        to_bytes(dated.into_body(), 8 << 20).await.unwrap(),
+        earlier.data
+    );
+    headers.insert(h::IF_NONE_MATCH, etag);
+    assert_eq!(get(&headers).await.status(), StatusCode::OK);
+    headers.insert(h::IF_NONE_MATCH, current);
+    assert_eq!(get(&headers).await.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
 async fn 票据交付重新检查公开权限且票据消费一次() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::for_test(directory.path()).await;

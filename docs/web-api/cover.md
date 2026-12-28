@@ -32,7 +32,7 @@
 
 - `200`：JPEG、PNG、GIF、WebP、BMP 或 ICO 图片；缩略图中 JPEG 保持 JPEG，其余格式输出 PNG。找不到图片、上游失败或图片校验失败时输出本地 PNG 占位图。
 - `302`：管理员的 `coverMode` 为 `redirect`，且目标只有可用的首选远端地址时，返回该地址；存在自定义回落地址时，为保证校验及回落，仍由宿主交付。跳转前按管理员的 `networkAllowPrivate` 设置校验目标：默认仅允许公网，显式开启后允许私网。
-- `304`：真实图片的 `If-None-Match` 弱比较命中，或者没有 `If-None-Match` 时 `If-Modified-Since` 命中。响应没有正文及 `Content-Length`。
+- `304`：真实图片的 `If-None-Match` 弱比较命中，或者没有 `If-None-Match` 时 `If-Modified-Since` 命中。响应没有正文及 `Content-Length`。按 `playlistId` 请求时，歌单可能换回更早上传的图，宿主只用 ETag 校验，省略 `Last-Modified`。
 - `HEAD`：与 GET 同样的状态和缓存头，图片交付时带实际 `Content-Length`，没有正文。
 
 真实远端图：`Cache-Control: private, max-age=900`；上传图：`private, no-cache`；内置榜单图：`private, max-age=86400`；上游故障时的旧图：`private, no-cache, max-age=0`。

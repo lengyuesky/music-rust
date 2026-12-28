@@ -381,6 +381,7 @@ impl Catalog {
         Ok(CatalogSearchTracksResponse {
             items,
             failed: result.failed,
+            has_more: Some(result.page.has_more),
         })
     }
 

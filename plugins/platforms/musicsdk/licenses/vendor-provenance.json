@@ -4,7 +4,7 @@
   "referenceRepository": "https://github.com/XCQ0607/lxserver",
   "referenceRevision": "64f4bf24143d26c2a03b86bb0abd16919189b7a8",
   "note": "Go 审计摘要按其原规则排除补记标记；currentSha256 则覆盖本插件完整文件，两者不冒充同一次审计。",
-  "bundleSha256": "48d4d2255239f48668626f6a991c5265a35540da886da0952a51c3522ca63937",
+  "bundleSha256": "04dbe007f3100d5a4d7da015d15dcdb9e0e957ce1e6d34991cc9df9d50e8dfa1",
   "files": [
     {
       "path": "js-bridge/prelude/sdk.js",
@@ -96,7 +96,7 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/kg/leaderboard.js",
-      "currentSha256": "c4529f355e725a03e29504c76107f083b3ce74102fcf61445982a9703af0ff9a",
+      "currentSha256": "98419dfdaf7e02cbe6af4a5a463039b60e5076755733aaabb13429c63d392a62",
       "goArchiveSha256": "382039e1a1b389a773a1b9ebca4ba6365748c3655f2bba70f5fb3d90b93b6513",
       "referencePath": "src/modules/utils/musicSdk/kg/leaderboard.js",
       "referenceSha256": "6aecd628fa598888fe718e44bb4febe1ff9df0546181941509a07e24380b9579"
@@ -110,14 +110,14 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/kg/musicInfo.js",
-      "currentSha256": "2120cf10c27950a7c2698e9385e7643f6f764c7d369acdded699bb0f50323a19",
+      "currentSha256": "9cf299d97ea58ebb77ace79eb3d2f6ab940222664eda3b05769da4dd52b0de92",
       "goArchiveSha256": "a3c073bbff15cf3d774d1b1485a1afd5d09feb6935b4feff59d1c2fc6f74938e",
       "referencePath": "src/modules/utils/musicSdk/kg/musicInfo.js",
       "referenceSha256": "8323b146b47410422ac3e2a0ea95d06b04cc83adc7e2796315bc8025b33f7b37"
     },
     {
       "path": "js-bridge/vendor/musicSdk/kg/musicSearch.js",
-      "currentSha256": "be93fb34e43767c85e91b2cde56a3dcfa1d6e7ce31b92d7c71364f12488265f7",
+      "currentSha256": "a34a9ffcbe00d03a7e3f2e877a6601745be101cb5a1b1f09ac10563a2c01454e",
       "goArchiveSha256": "d30923a77cb124f88518b25dcc4dd373d68ab77ce1c62f3c783c269fe72c835f",
       "referencePath": "src/modules/utils/musicSdk/kg/musicSearch.js",
       "referenceSha256": "d9c7276b54bb3345534b5362caaf59bcd83660859ad89b0759b4e54451c4906f"
@@ -130,6 +130,10 @@
       "referenceSha256": "f1ca6721a33e00cdb39a7dea36017df2775c38d1d4cc523c4101c13a61eb14eb"
     },
     {
+      "path": "js-bridge/vendor/musicSdk/kg/quality.js",
+      "currentSha256": "493491fe43c69c19396d118da0969d901be5694d3ca3cedeca1f96720499a80a"
+    },
+    {
       "path": "js-bridge/vendor/musicSdk/kg/singer.js",
       "currentSha256": "5b8d591bd9e677a02d9757935187cee9ace26878c1d98e367de6e836d93552d0",
       "goArchiveSha256": "c70de2a37082b456d591ae3e7d14d2b802606dd19ae53e0d165be745c22ff070",
@@ -138,7 +142,7 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/kg/songList.js",
-      "currentSha256": "f01a699cac0a77967b288a99b05051c806254e2f6d7fbbcdfee8db0022db540e",
+      "currentSha256": "537cc3be7fac3d02b3d0c34f674805b303e51b56138022a45273be2ecd256d3a",
       "goArchiveSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b",
       "referencePath": "src/modules/utils/musicSdk/kg/songList.js",
       "referenceSha256": "209c2de70d6b20a8d45502c5d46107bbf7ffaf7103e28ce05c88c7747440b51b"
@@ -250,7 +254,7 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/mg/musicSearch.js",
-      "currentSha256": "b9b926ce8dfd3bb6aab8f9f26e456307e2177b69df292bdcb974206b128c1fdc",
+      "currentSha256": "4cac666e4d40794c29f2dd5bf03e093d57bcca516187584340b5d50f406f453b",
       "goArchiveSha256": "7b423178c604f9b61a1d022a998a8b92725e0686bd2eaf6557b229b58acb5e27",
       "referencePath": "src/modules/utils/musicSdk/mg/musicSearch.js",
       "referenceSha256": "6ee64a00ec653d2edbac48c01731b71660c2b767c57436d6783b674b330acf74"
@@ -341,7 +345,7 @@
     },
     {
       "path": "js-bridge/vendor/musicSdk/tx/musicSearch.js",
-      "currentSha256": "101eb3de70502fd92da8229c1158ab0100e656c90d329ee6e544036308ba4b0b",
+      "currentSha256": "a182dd1a373548c2ab5f479c99ada9f1967a2101d01557345ef8c1e47b8056ea",
       "goArchiveSha256": "2cc15e668ae1e578a14f7aadffca0cbaf9c3b62a120cda8097beda3fddc82d57",
       "referencePath": "src/modules/utils/musicSdk/tx/musicSearch.js",
       "referenceSha256": "e5d22c4fbeed4225c5ed44d6c19f927470fd2f689af5a123f376eaa2c068cd29"

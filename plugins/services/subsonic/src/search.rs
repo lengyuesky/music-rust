@@ -202,7 +202,11 @@ async fn track_window(
                 tracks.push(track);
             }
         }
-        if tracks.len() >= offset.saturating_add(count) || tracks.len() == before {
+        // 旧宿主没有分页标志；过滤或去重后的短页仍可能有后续曲目。
+        if tracks.len() >= offset.saturating_add(count)
+            || tracks.len() == before
+            || response.has_more == Some(false)
+        {
             return Ok(page(&tracks, offset, count).to_vec());
         }
     }

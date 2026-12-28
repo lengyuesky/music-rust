@@ -121,7 +121,11 @@ async fn cover_response(
                 disposition.clone(),
             ));
         }
-        let image = state.covers.image(user_id, source, size).await;
+        let mut image = state.covers.image(user_id, source, size).await;
+        // 歌单能换回更早上传的图，图片日期无法表示绑定时间。仅用 ETag 校验。
+        if matches!(target, CoverTarget::Playlist { .. }) {
+            image.last_modified = None;
+        }
         Ok(image_response(
             state,
             image,

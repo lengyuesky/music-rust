@@ -1,3 +1,4 @@
+// lxsc Rust 插件修改（2026-12-27）：保留过滤前的页长，供缺少总数时翻页。
 // lxsc Rust 插件修改标记（2026-12-02）：本文件已修改，具体内容见 js-bridge/vendor/PATCHES.md。
 // lxsc 修改标记（2026-09-06 补记）：在歌曲结果中补充歌手 ID；详见 js-bridge/vendor/PATCHES.md。
 import { httpFetch } from '../../request'
@@ -120,12 +121,13 @@ export default {
     return this.musicSearch(str, page, limit).then(({ body, meta }) => {
       let list = this.handleResult(body.item_song)
 
-      this.total = meta.estimate_sum
+      this.total = meta?.estimate_sum
       this.page = page
       this.allPage = Math.ceil(this.total / limit)
 
       return Promise.resolve({
         list,
+        rawCount: body.item_song.length,
         allPage: this.allPage,
         limit,
         total: this.total,

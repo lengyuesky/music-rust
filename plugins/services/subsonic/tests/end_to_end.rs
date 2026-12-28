@@ -1176,6 +1176,7 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
         let get_cover = || request(&client, &base, Method::GET, "/subsonic", "getCoverArt.view", &[("id", cover_id)]);
         let original = get_cover().send().await?;
         let etag = original.headers()[header::ETAG].clone();
+        let modified = original.headers()[header::LAST_MODIFIED].clone();
         ensure!(original.status() == StatusCode::OK && original.bytes().await?.as_ref() == output.get_ref().as_slice(), "省略尺寸应返回上传原图");
         let zero = get_cover().query(&[("size", "0")]).send().await?;
         ensure!(
@@ -1202,7 +1203,10 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
                 ensure!(first.status() == StatusCode::OK && first.headers()[header::CONTENT_TYPE] == "image/png" && first.headers()["x-content-type-options"] == "nosniff", "上传图片没有经过真实宿主封面交付");
                 ensure!(!first.headers().keys().any(|name| name.as_str().starts_with("x-lxsc-")), "封面交付票据泄露到客户端");
                 let etag = first.headers()[header::ETAG].clone();
-                let modified = first.headers()[header::LAST_MODIFIED].clone();
+                ensure!(
+                    first.headers().get(header::LAST_MODIFIED) == (id == cover_id).then_some(&modified),
+                    "只有固定封面 ID 可用图片的上传时间校验缓存"
+                );
                 let length = first.headers()[header::CONTENT_LENGTH].clone();
                 let bytes = first.bytes().await?;
                 let image = image::load_from_memory(&bytes)?;
@@ -1218,7 +1222,7 @@ async fn 真实宿主上传封面缩放条件请求与缓存仍服从歌单权�
                     "封面表单 POST 与 GET 返回的 PNG 不一致"
                 );
                 let dated = post_cover(id, "admin", PASSWORD)
-                    .header(header::IF_MODIFIED_SINCE, modified)
+                    .header(header::IF_MODIFIED_SINCE, modified.clone())
                     .send()
                     .await?;
                 ensure!(

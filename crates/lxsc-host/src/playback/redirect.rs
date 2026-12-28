@@ -107,6 +107,7 @@ impl Redirects {
 #[derive(Default)]
 struct History {
     last: Option<Start>,
+    start_generation: u64,
     // 只在这个客户端内暂避，不能据此扣分或删除共享直链。
     avoided: Vec<(String, DigestKey)>,
     alternate: Option<PlaybackUrl>,
@@ -119,7 +120,7 @@ struct History {
 pub(super) struct Redirect {
     identity: Arc<SessionKey>,
     from_start: bool,
-    observed_start: Option<Instant>,
+    expected_generation: u64,
     requested: Quality,
     ttl: i64,
     retry: Option<Arc<Retry>>,
@@ -131,11 +132,10 @@ impl Redirect {
         let mut caches = playback.0.caches.lock().unwrap();
         let redirects = &mut caches.redirects;
         if !self.from_start {
-            // 首次起播与分段可并发准备。若分段已经见过一次起播，只能结束那一轮的计时。
             if let Some(history) = redirects.history(&self.identity)
+                && history.start_generation == self.expected_generation
                 && let Some(last) = &mut history.last
                 && last.url == url
-                && self.observed_start.is_none_or(|at| last.at == at)
             {
                 last.retry_ended = true;
             }
@@ -199,6 +199,7 @@ impl Redirect {
             history.offset = 0;
         }
         history.pending = Weak::new();
+        history.start_generation = history.start_generation.wrapping_add(1);
         history.last = Some(Start {
             at: now,
             track_id: selected.track.host_id(),
@@ -302,7 +303,8 @@ impl Playback {
         Some(Redirect {
             identity: session.identity.clone(),
             from_start,
-            observed_start: session.history.last.as_ref().map(|last| last.at),
+            // 首次起播和分段可并发准备。起播前准备的分段只能结束第一轮的重试计时。
+            expected_generation: session.history.start_generation.max(1),
             requested: quality,
             ttl: options.ttl,
             retry: None,
