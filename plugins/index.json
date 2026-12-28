@@ -108,6 +108,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/plugin-musicsdk-v0.1.2/musicsdk-0.1.2.tar.gz",
           "sha256": "a04afbce1f199e4a39e72524e6c872aa36094121258db85e99849d73a4425216",
           "size": 6987468
+        },
+        {
+          "version": "0.1.3",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugins-search-20261228/musicsdk-0.1.3.tar.gz",
+          "sha256": "3415932e81c1a4f35521e7fb3f6d6b9cf26548d252928a0877969b13b32a72f6",
+          "size": 6987938
         }
       ]
     },
@@ -144,6 +151,13 @@
           "url": "https://github.com/lengyuesky/music-rust/releases/download/plugin-subsonic-v0.1.3/subsonic-0.1.3.tar.gz",
           "sha256": "e649841ef09f39339f818d207ad1ae393a797b5a77a94bc93d5d722253c85859",
           "size": 4919612
+        },
+        {
+          "version": "0.1.4",
+          "protocol": 1,
+          "url": "https://github.com/lengyuesky/music-rust/releases/download/plugins-search-20261228/subsonic-0.1.4.tar.gz",
+          "sha256": "3336c163f5138ffef54cd0ce573ca341d26a333d6f2f8380e38e7a001a00d5a7",
+          "size": 4920118
         }
       ]
     },
