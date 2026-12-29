@@ -58,7 +58,7 @@ async function add(): Promise<void> {
   // 搜索结果可能仍在页面上，但宿主的临时曲目已过期。单曲详情会在本地缺失时补齐元数据。
   await api('/catalog/track', { method: 'POST', body: { id: trackId }, signal })
   const { added } = await api<{ added: number }>(`/library/playlists/${encodeURIComponent(playlistId)}/tracks/add`, {
-    method: 'POST', body: { trackIds: [trackId], at: 'end' }, signal,
+    method: 'POST', body: { trackIds: [trackId], at: 'start' }, signal,
   })
   if (signal.aborted) return
   addTrack.value = null
